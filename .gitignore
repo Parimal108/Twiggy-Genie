@@ -1,0 +1,36 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Original extracted dataset bundle (kept untouched locally; copied to backend/data/)
+1797832421911-twiggy_genie_v1/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+playwright-report/
+test-results/
+
+# Evals intermediate checkpoints
+backend/evals/results/*.jsonl
+
+# Deployment / OS / IDE
+.vercel/
+.DS_Store
+Thumbs.db
+.vscode/settings.json
+.idea/
