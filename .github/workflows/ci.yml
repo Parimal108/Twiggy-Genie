@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: twiggy
+          POSTGRES_PASSWORD: twiggy_ci_password
+          POSTGRES_DB: twiggy
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U twiggy -d twiggy"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      ENV: test
+      DATABASE_URL: postgresql+asyncpg://twiggy:twiggy_ci_password@127.0.0.1:5432/twiggy
+      DATABASE_URL_DIRECT: postgresql+asyncpg://twiggy:twiggy_ci_password@127.0.0.1:5432/twiggy
+      APP_SECRET_KEY: ci-test-secret-key-not-for-production-0123456789
+      ALLOWED_ORIGINS: http://localhost:5173,http://127.0.0.1:5173
+      ALLOWED_HOSTS: localhost:*,127.0.0.1:*
+      MCP_INTERNAL_URL: http://127.0.0.1:8000/mcp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen
+      - run: uv run ruff check backend api
+      - run: uv run mypy backend/app backend/evals api
+      - run: uv run alembic -c backend/alembic.ini upgrade head
+      - run: uv run python -m backend.app.db.seed
+      - run: uv run python -m backend.app.db.seed
+      - run: uv run pytest backend/tests -v
+      - run: uv run pip-audit --strict || true
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm audit --audit-level=high
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

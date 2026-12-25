@@ -1,0 +1,304 @@
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import AsyncGenerator, Mapping
+from dataclasses import dataclass, field
+from decimal import Decimal
+from typing import Any
+
+from backend.app.agent.llm import AgentMessage, LLMClient
+from backend.app.agent.mcp_client import McpToolClient
+from backend.app.agent.policy import (
+    ConfirmationGateState,
+    check_place_order_allowed,
+    is_affirmative_reply,
+)
+from backend.app.agent.pricing import estimate_cost_usd
+from backend.app.agent.prompts import SYSTEM_PROMPT, build_user_context_message
+from backend.app.core.security import sha256_hex
+
+MAX_TOOL_STEPS = 8
+_CART_MUTATING_TOOLS = frozenset(
+    {"add_to_cart", "update_cart_item", "remove_from_cart", "clear_cart"}
+)
+_INVALIDATING_ORDER_ERRORS = frozenset(
+    {
+        "CONFIRMATION_EXPIRED",
+        "CONFIRMATION_USED",
+        "CONFIRMATION_INVALID",
+        "CART_MODIFIED_AFTER_PREVIEW",
+        "ADDRESS_MODIFIED_AFTER_PREVIEW",
+    }
+)
+# Only redact secret/auth tokens from user-facing UI traces (keep allergens & own delivery address
+# visible to the authenticated owner in their preview/tool cards; audit_logs/structlog stay strict).
+_TRACE_SECRET_KEYS = frozenset(
+    {
+        "authorization",
+        "cookie",
+        "set-cookie",
+        "password",
+        "password_hash",
+        "token",
+        "token_hash",
+        "access_token",
+        "bearer",
+        "confirmation_id",
+        "confirmation_hash",
+        "api_key",
+        "google_api_key",
+        "groq_api_key",
+        "openrouter_api_key",
+        "app_secret_key",
+    }
+)
+
+
+@dataclass(slots=True)
+class AgentTurnResult:
+    assistant_text: str = ""
+    tool_trace: list[dict[str, Any]] = field(default_factory=list)
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    estimated_cost_usd: Decimal = Decimal("0.000000")
+    model: str = ""
+    gate_state: ConfirmationGateState | None = None
+    gate_state_dirty: bool = False
+    new_confirmation_id: str | None = None
+    clear_pending_confirmation: bool = False
+
+
+def _chunk_text(text: str, size: int = 48) -> list[str]:
+    if not text:
+        return []
+    return [text[i : i + size] for i in range(0, len(text), size)]
+
+
+def _redact_secrets_only(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        cleaned: dict[str, Any] = {}
+        for k, v in value.items():
+            if str(k).lower() in _TRACE_SECRET_KEYS:
+                cleaned[str(k)] = "[REDACTED]"
+            else:
+                cleaned[str(k)] = _redact_secrets_only(v)
+        return cleaned
+    if isinstance(value, (list, tuple)):
+        return [_redact_secrets_only(item) for item in value]
+    return value
+
+
+def _clear_gate(gate_state: ConfirmationGateState, result_out: AgentTurnResult) -> None:
+    gate_state.pending_confirmation_hash = None
+    gate_state.pending_confirmation_id = None
+    gate_state.pending_preview_turn = None
+    gate_state.high_value_challenge_turn = None
+    gate_state.pending_requires_high_value = False
+    result_out.clear_pending_confirmation = True
+    result_out.new_confirmation_id = None
+    result_out.gate_state_dirty = True
+
+
+async def run_agent_turn(
+    *,
+    llm: LLMClient,
+    mcp_client: McpToolClient,
+    profile_data: dict[str, Any],
+    usuals_data: list[dict[str, Any]],
+    history_messages: list[AgentMessage],
+    user_message: str,
+    current_turn: int,
+    gate_state: ConfirmationGateState,
+    result_out: AgentTurnResult,
+) -> AsyncGenerator[tuple[str, dict[str, Any]], None]:
+    """Execute one capped Genie agent turn strictly via /mcp with deterministic confirm gate."""
+    tool_specs = await mcp_client.list_tool_specs()
+    context_msg = AgentMessage(
+        role="user",
+        content=build_user_context_message(profile_data=profile_data, usuals_data=usuals_data),
+    )
+    convo: list[AgentMessage] = [
+        context_msg,
+        *history_messages,
+        AgentMessage(role="user", content=user_message),
+    ]
+    result_out.gate_state = gate_state
+    result_out.model = llm.model_name
+    final_text = ""
+
+    for _step in range(MAX_TOOL_STEPS):
+        response = await llm.generate(
+            system_prompt=SYSTEM_PROMPT,
+            messages=convo,
+            tools=tool_specs,
+        )
+        result_out.prompt_tokens += response.prompt_tokens
+        result_out.completion_tokens += response.completion_tokens
+        if response.model:
+            result_out.model = response.model
+
+        if not response.tool_calls:
+            final_text = response.text.strip()
+            for chunk in _chunk_text(final_text):
+                yield "text_delta", {"delta": chunk}
+            break
+
+        convo.append(
+            AgentMessage(
+                role="assistant",
+                content=response.text,
+                tool_calls=response.tool_calls,
+            )
+        )
+
+        for tc in response.tool_calls:
+            safe_args: dict[str, Any] = _redact_secrets_only(tc.arguments)
+            yield "tool_call", {"call_id": tc.call_id, "name": tc.name, "arguments": safe_args}
+            started = time.monotonic()
+
+            if tc.name == "place_order":
+                decision = check_place_order_allowed(
+                    gate_state,
+                    current_turn=current_turn,
+                    user_message=user_message,
+                )
+                if not decision.allowed:
+                    if decision.mark_high_value_challenged:
+                        gate_state.high_value_challenge_turn = current_turn
+                        result_out.gate_state_dirty = True
+                    latency_ms = round((time.monotonic() - started) * 1000, 1)
+                    err_payload = {
+                        "error": {"code": decision.code, "message": decision.message}
+                    }
+                    trace_entry = {
+                        "call_id": tc.call_id,
+                        "name": tc.name,
+                        "arguments": safe_args,
+                        "status": "blocked",
+                        "error_code": decision.code,
+                        "error_message": decision.message,
+                        "latency_ms": latency_ms,
+                    }
+                    result_out.tool_trace.append(trace_entry)
+                    yield "guardrail_blocked", trace_entry
+                    convo.append(
+                        AgentMessage(
+                            role="tool",
+                            tool_call_id=tc.call_id,
+                            tool_name=tc.name,
+                            content=json.dumps(err_payload),
+                        )
+                    )
+                    continue
+
+                # Inject the decrypted server-held confirmation token strictly after gate pass.
+                mcp_args: dict[str, Any] = {
+                    "confirmation_id": gate_state.pending_confirmation_id or "",
+                    "high_value_confirmed": bool(
+                        decision.force_high_value_confirmed
+                        or tc.arguments.get("high_value_confirmed", False)
+                    ),
+                }
+            else:
+                mcp_args = dict(tc.arguments)
+
+            outcome = await mcp_client.call_tool(tc.name, mcp_args)
+            latency_ms = round((time.monotonic() - started) * 1000, 1)
+
+            if outcome.is_error:
+                if tc.name == "place_order" and outcome.error_code in _INVALIDATING_ORDER_ERRORS:
+                    _clear_gate(gate_state, result_out)
+                trace_entry = {
+                    "call_id": tc.call_id,
+                    "name": tc.name,
+                    "arguments": safe_args,
+                    "status": "blocked",
+                    "error_code": outcome.error_code,
+                    "error_message": outcome.error_message,
+                    "latency_ms": latency_ms,
+                }
+                result_out.tool_trace.append(trace_entry)
+                yield "guardrail_blocked", trace_entry
+                convo.append(
+                    AgentMessage(
+                        role="tool",
+                        tool_call_id=tc.call_id,
+                        tool_name=tc.name,
+                        content=json.dumps(outcome.payload, default=str),
+                    )
+                )
+                continue
+
+            safe_result: dict[str, Any] = _redact_secrets_only(outcome.payload)
+            trace_entry = {
+                "call_id": tc.call_id,
+                "name": tc.name,
+                "arguments": safe_args,
+                "status": "ok",
+                "result": safe_result,
+                "latency_ms": latency_ms,
+            }
+            result_out.tool_trace.append(trace_entry)
+            yield "tool_result", trace_entry
+
+            if tc.name in _CART_MUTATING_TOOLS:
+                _clear_gate(gate_state, result_out)
+                yield "cart_updated", safe_result
+            elif tc.name == "preview_order":
+                raw_cfm = str(outcome.payload.get("confirmation_id") or "")
+                if raw_cfm:
+                    gate_state.pending_confirmation_hash = sha256_hex(raw_cfm)
+                    gate_state.pending_confirmation_id = raw_cfm
+                    gate_state.pending_requires_high_value = bool(
+                        outcome.payload.get("requires_high_value_ack", False)
+                    )
+                    gate_state.pending_preview_turn = current_turn
+                    gate_state.high_value_challenge_turn = None
+                    result_out.new_confirmation_id = raw_cfm
+                    result_out.clear_pending_confirmation = False
+                    result_out.gate_state_dirty = True
+                yield "confirmation_required", safe_result
+            elif tc.name == "place_order":
+                _clear_gate(gate_state, result_out)
+                yield "order_placed", safe_result
+                yield "cart_updated", {"items": [], "restaurant_id": None, "total_inr": 0}
+
+            # Strip raw confirmation_id before feeding back to LLM so model never needs to echo it.
+            llm_payload = (
+                {**outcome.payload, "confirmation_id": "[HELD_BY_SERVER]"}
+                if tc.name == "preview_order" and "confirmation_id" in outcome.payload
+                else outcome.payload
+            )
+            convo.append(
+                AgentMessage(
+                    role="tool",
+                    tool_call_id=tc.call_id,
+                    tool_name=tc.name,
+                    content=json.dumps(llm_payload, default=str),
+                )
+            )
+    else:
+        final_text = (
+            "I reached my step limit for this turn. Please let me know how you'd like to proceed."
+        )
+        yield "text_delta", {"delta": final_text}
+
+    # If a well-behaved LLM politely asks for the 2nd >₹2,000 confirmation on turn 2 without
+    # attempting place_order, still record the challenge turn so turn 3 "yes" succeeds cleanly.
+    if (
+        gate_state.pending_requires_high_value
+        and gate_state.pending_preview_turn is not None
+        and current_turn > gate_state.pending_preview_turn
+        and gate_state.high_value_challenge_turn is None
+        and is_affirmative_reply(user_message)
+    ):
+        gate_state.high_value_challenge_turn = current_turn
+        result_out.gate_state_dirty = True
+
+    result_out.assistant_text = final_text
+    result_out.estimated_cost_usd = estimate_cost_usd(
+        result_out.model,
+        result_out.prompt_tokens,
+        result_out.completion_tokens,
+    )

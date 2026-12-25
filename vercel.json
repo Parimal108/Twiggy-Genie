@@ -1,0 +1,20 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "installCommand": "cd frontend && npm ci",
+  "buildCommand": "cd frontend && npm run build",
+  "outputDirectory": "frontend/dist",
+  "functions": {
+    "api/index.py": {
+      "maxDuration": 300,
+      "excludeFiles": "{frontend/**,backend/tests/**,backend/alembic/**,backend/evals/**,1797832421911-twiggy_genie_v1/**,docs/**,.github/**}"
+    }
+  },
+  "rewrites": [
+    { "source": "/mcp", "destination": "/api/index.py" },
+    { "source": "/mcp/", "destination": "/api/index.py" },
+    { "source": "/api/(.*)", "destination": "/api/index.py" },
+    { "source": "/healthz", "destination": "/api/index.py" },
+    { "source": "/readyz", "destination": "/api/index.py" },
+    { "source": "/((?!api/|mcp(?:/|$)|healthz|readyz).*)", "destination": "/index.html" }
+  ]
+}

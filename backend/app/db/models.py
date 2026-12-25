@@ -359,6 +359,10 @@ class Conversation(Base):
         ForeignKey("order_confirmations.confirmation_hash", ondelete="SET NULL"),
         nullable=True,
     )
+    pending_confirmation_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pending_requires_high_value: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
     pending_preview_turn: Mapped[int | None] = mapped_column(Integer, nullable=True)
     high_value_challenge_turn: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(

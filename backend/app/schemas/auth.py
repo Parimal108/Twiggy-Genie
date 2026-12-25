@@ -100,3 +100,8 @@ class AuthSessionOut(BaseModel):
     profile: ProfileOut
     token: str
     expires_at: datetime
+
+
+class MeOut(BaseModel):
+    user: AuthUserOut
+    profile: ProfileOut

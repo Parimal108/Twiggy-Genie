@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import secrets
 from collections.abc import Mapping
@@ -9,6 +10,7 @@ from typing import Any
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
+from cryptography.fernet import Fernet, InvalidToken
 
 SENSITIVE_KEYS: frozenset[str] = frozenset(
     {
@@ -85,6 +87,23 @@ def generate_order_id() -> str:
 
 def sha256_hex(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _fernet_for_secret(secret: str) -> Fernet:
+    key = base64.urlsafe_b64encode(hashlib.sha256(secret.encode("utf-8")).digest())
+    return Fernet(key)
+
+
+def encrypt_ephemeral_token(value: str, secret: str) -> str:
+    """Encrypt an ephemeral confirmation_id at rest inside the conversation state slot."""
+    return _fernet_for_secret(secret).encrypt(value.encode("utf-8")).decode("ascii")
+
+
+def decrypt_ephemeral_token(ciphertext: str, secret: str) -> str | None:
+    try:
+        return _fernet_for_secret(secret).decrypt(ciphertext.encode("ascii")).decode("utf-8")
+    except (InvalidToken, ValueError):
+        return None
 
 
 def compute_address_hash(address_text: str, lat: float, lng: float) -> str:
