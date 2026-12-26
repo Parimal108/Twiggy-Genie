@@ -18,7 +18,44 @@ from backend.app.core.middleware import (
 from backend.app.db.session import dispose_engine
 from backend.app.mcp.auth_middleware import McpAuthMiddleware
 from backend.app.mcp.server import create_mcp_server
-from backend.app.routers import auth, cart, catalog, chat, eval_token, health, orders, profile, sse
+from backend.app.routers import (
+    auth,
+    cart,
+    catalog,
+    chat,
+    eval_token,
+    health,
+    mcp_portal,
+    orders,
+    profile,
+    sse,
+    voice,
+)
+from backend.app.schemas.mcp_portal import McpToolInfoOut
+
+_REQUIRED_MCP_TOOLS = frozenset(
+    {
+        "search_restaurants",
+        "get_menu",
+        "add_to_cart",
+        "view_cart",
+        "preview_order",
+        "place_order",
+        "track_order",
+        "cancel_order",
+    }
+)
+_MUTATING_MCP_TOOLS = frozenset(
+    {
+        "add_to_cart",
+        "preview_order",
+        "place_order",
+        "cancel_order",
+        "update_cart_item",
+        "remove_from_cart",
+        "clear_cart",
+    }
+)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -29,6 +66,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         configure_logging(cfg.log_level, json_logs=is_prod)
+        live_tools = await mcp.list_tools()
+        _app.state.mcp_tools = [
+            McpToolInfoOut(
+                name=t.name,
+                description=t.description or "",
+                required_by_spec=(t.name in _REQUIRED_MCP_TOOLS),
+                mutates_state=(t.name in _MUTATING_MCP_TOOLS),
+            )
+            for t in live_tools
+        ]
         async with mcp.session_manager.run():
             yield
         await dispose_engine()
@@ -45,6 +92,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     application.state.limiter = limiter
     application.state.settings = cfg
+    application.state.mcp = mcp
     register_exception_handlers(application, cfg)
 
     # Middleware order (LIFO): RequestId -> CORS -> SecurityHeaders -> BodyLimit -> McpAuth -> App
@@ -78,6 +126,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(orders.router)
     application.include_router(sse.router)
     application.include_router(chat.router)
+    application.include_router(voice.router)
+    application.include_router(mcp_portal.router)
 
     return application
 

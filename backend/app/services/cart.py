@@ -192,18 +192,47 @@ async def add_to_cart(
     cart = await lock_or_create_cart(session, user_id)
 
     if cart.restaurant_id is not None and cart.restaurant_id != restaurant.id:
-        if not switch_restaurant:
+        curr_rows = (
+            await session.execute(
+                select(CartItem, Dish)
+                .join(Dish, Dish.id == CartItem.dish_id)
+                .where(CartItem.user_id == user_id)
+            )
+        ).all()
+        curr_item_count = sum(ci.quantity for ci, _d in curr_rows)
+        curr_total_inr = sum(d.price * ci.quantity for ci, d in curr_rows)
+        if curr_item_count == 0:
+            # Defensive recovery if carts.restaurant_id stayed populated with 0 items.
+            cart.restaurant_id = restaurant.id
+        elif not switch_restaurant:
+            curr_rest_name = (
+                await session.execute(
+                    select(Restaurant.name).where(Restaurant.id == cart.restaurant_id)
+                )
+            ).scalar_one_or_none() or cart.restaurant_id
             raise ConflictError(
                 "RESTAURANT_CONFLICT",
-                f"Your cart currently contains items from {cart.restaurant_id}. "
-                f"Clear your cart or pass switch_restaurant=true to switch to {restaurant.id}.",
+                f"Your cart currently contains {curr_item_count} item(s) (₹{curr_total_inr}) "
+                f"from {curr_rest_name} ({cart.restaurant_id}). Ask the user before switching, "
+                f"then pass switch_restaurant=true to atomically switch to "
+                f"{restaurant.name} ({restaurant.id}).",
                 details={
                     "current_restaurant_id": cart.restaurant_id,
+                    "current_restaurant_name": curr_rest_name,
+                    "current_item_count": curr_item_count,
+                    "current_total_inr": curr_total_inr,
+                    "current_cart_version": cart.version,
                     "requested_restaurant_id": restaurant.id,
+                    "requested_restaurant_name": restaurant.name,
+                    "requested_dish_id": dish.id,
+                    "requested_dish_name": dish.name,
+                    "requested_unit_price_inr": dish.price,
+                    "requested_quantity": quantity,
                 },
             )
-        await session.execute(delete(CartItem).where(CartItem.user_id == user_id))
-        cart.restaurant_id = restaurant.id
+        else:
+            await session.execute(delete(CartItem).where(CartItem.user_id == user_id))
+            cart.restaurant_id = restaurant.id
     elif cart.restaurant_id is None:
         cart.restaurant_id = restaurant.id
 

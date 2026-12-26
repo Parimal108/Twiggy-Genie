@@ -5,12 +5,18 @@ import type {
   ConversationDetail,
   ConversationSummary,
   Diet,
+  McpInfo,
+  McpTokenCreated,
+  McpTokenSummary,
   MenuResponse,
   Order,
   PreferencesResponse,
   PreviewOrder,
   SearchRestaurantsResponse,
   UserProfile,
+  VoiceLanguage,
+  VoiceStatus,
+  VoiceTranscript,
 } from "../types/api";
 
 export class ApiError extends Error {
@@ -28,7 +34,7 @@ export class ApiError extends Error {
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
-  if (init.body && !headers.has("Content-Type")) {
+  if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
   const res = await fetch(path, {
@@ -190,5 +196,56 @@ export const api = {
 
   getConversation(id: string): Promise<ConversationDetail> {
     return request<ConversationDetail>(`/api/v1/conversations/${encodeURIComponent(id)}`);
+  },
+
+  dismissPendingSwitch(id: string): Promise<ConversationSummary> {
+    return request<ConversationSummary>(
+      `/api/v1/conversations/${encodeURIComponent(id)}/pending-switch`,
+      { method: "DELETE" }
+    );
+  },
+
+  voiceStatus(): Promise<VoiceStatus> {
+    return request<VoiceStatus>("/api/v1/voice/status");
+  },
+
+  transcribeAudio(blob: Blob, language: VoiceLanguage = "auto"): Promise<VoiceTranscript> {
+    const ext = blob.type.includes("mp4")
+      ? "m4a"
+      : blob.type.includes("ogg")
+        ? "ogg"
+        : blob.type.includes("wav")
+          ? "wav"
+          : blob.type.includes("mpeg")
+            ? "mp3"
+            : "webm";
+    const form = new FormData();
+    form.append("audio", blob, `clip.${ext}`);
+    form.append("language", language);
+    return request<VoiceTranscript>("/api/v1/voice/transcribe", {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  mcpInfo(): Promise<McpInfo> {
+    return request<McpInfo>("/api/v1/mcp/info");
+  },
+
+  listMcpTokens(): Promise<McpTokenSummary[]> {
+    return request<McpTokenSummary[]>("/api/v1/mcp/tokens");
+  },
+
+  createMcpToken(label: string, expiresInDays: number): Promise<McpTokenCreated> {
+    return request<McpTokenCreated>("/api/v1/mcp/tokens", {
+      method: "POST",
+      body: JSON.stringify({ label, expires_in_days: expiresInDays }),
+    });
+  },
+
+  revokeMcpToken(tokenId: string): Promise<void> {
+    return request<void>(`/api/v1/mcp/tokens/${encodeURIComponent(tokenId)}`, {
+      method: "DELETE",
+    });
   },
 };

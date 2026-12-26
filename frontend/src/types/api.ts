@@ -196,12 +196,27 @@ export interface ToolTraceEntry {
   latency_ms?: number;
 }
 
+export interface PendingSwitch {
+  current_restaurant_id: string;
+  current_restaurant_name: string;
+  current_item_count: number;
+  current_total_inr: number;
+  cart_version: number;
+  requested_restaurant_id: string;
+  requested_restaurant_name: string;
+  requested_dish_id: string;
+  requested_dish_name: string;
+  requested_unit_price_inr: number;
+  requested_quantity: number;
+}
+
 export interface ConversationSummary {
   id: string;
   title: string;
   turn_count: number;
   has_pending_confirmation: boolean;
   pending_requires_high_value: boolean;
+  pending_switch: PendingSwitch | null;
   created_at: string;
   updated_at: string;
 }
@@ -273,4 +288,49 @@ export interface MenuResponse {
   dishes: Dish[];
   warning: string | null;
   untracked_allergens: string[];
+}
+
+export type VoiceLanguage = "auto" | "en" | "hi";
+
+export interface VoiceStatus {
+  stt_enabled: boolean;
+  provider: string;
+  model: string;
+  max_seconds: number;
+  max_bytes: number;
+}
+
+export interface VoiceTranscript {
+  text: string;
+  language: string | null;
+  latency_ms: number;
+}
+
+export interface McpToolInfo {
+  name: string;
+  description: string;
+  required_by_spec: boolean;
+  mutates_state: boolean;
+}
+
+export interface McpInfo {
+  mcp_path: string;
+  protocol_version: string;
+  transport: string;
+  max_active_tokens: number;
+  tools: McpToolInfo[];
+}
+
+export interface McpTokenSummary {
+  id: string;
+  label: string | null;
+  created_at: string;
+  expires_at: string;
+  last_used_at: string | null;
+  is_active: boolean;
+}
+
+export interface McpTokenCreated {
+  token: string;
+  metadata: McpTokenSummary;
 }

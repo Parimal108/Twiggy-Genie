@@ -20,6 +20,7 @@ from backend.app.core.logging import get_logger
 
 MAX_REQUEST_BODY_BYTES = 100 * 1024  # 100 KB for REST routes
 MAX_MCP_BODY_BYTES = 1024 * 1024  # 1 MB ceiling for /mcp JSON-RPC payloads
+MAX_VOICE_BODY_BYTES = 4 * 1024 * 1024  # 4 MB ceiling (< Vercel 4.5 MB cap) for STT uploads
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 logger = get_logger(__name__)
@@ -116,7 +117,12 @@ class BodySizeLimitMiddleware:
             return
 
         path: str = scope.get("path", "")
-        limit = MAX_MCP_BODY_BYTES if path.startswith("/mcp") else MAX_REQUEST_BODY_BYTES
+        if path.startswith("/mcp"):
+            limit = MAX_MCP_BODY_BYTES
+        elif path == "/api/v1/voice/transcribe":
+            limit = MAX_VOICE_BODY_BYTES
+        else:
+            limit = MAX_REQUEST_BODY_BYTES
         headers = {k.lower(): v for k, v in scope.get("headers", [])}
         raw_cl = headers.get(b"content-length")
 

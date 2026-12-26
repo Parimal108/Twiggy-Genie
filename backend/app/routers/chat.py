@@ -6,6 +6,7 @@ from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
+import httpx
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
@@ -14,7 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.app.agent.llm import AgentMessage, LLMClient, create_llm_client
 from backend.app.agent.mcp_client import open_mcp_client
 from backend.app.agent.orchestrator import AgentTurnResult, run_agent_turn
-from backend.app.agent.policy import ConfirmationGateState
+from backend.app.agent.policy import ConfirmationGateState, SwitchGateState
+from backend.app.agent.pricing import estimate_cost_usd
 from backend.app.core.config import get_settings
 from backend.app.core.deps import extract_token, get_current_user
 from backend.app.core.errors import AppError, NotFoundError
@@ -29,6 +31,7 @@ from backend.app.schemas.chat import (
     ChatRequest,
     ConversationDetailOut,
     ConversationSummaryOut,
+    PendingSwitchOut,
 )
 from backend.app.services.memory import get_user_preferences
 from backend.app.services.profile import get_profile
@@ -43,6 +46,69 @@ def _sse_event(event_name: str, data: dict[str, Any]) -> str:
     return f"event: {event_name}\ndata: {json.dumps(data, default=str)}\n\n"
 
 
+def _unwrap_stream_error(exc: BaseException) -> BaseException:
+    """Iteratively unwrap anyio/TaskGroup BaseExceptionGroups to the root failure."""
+    stack: list[BaseException] = [exc]
+    while stack:
+        current = stack.pop(0)
+        if isinstance(current, BaseExceptionGroup) and current.exceptions:
+            stack = list(current.exceptions) + stack
+        else:
+            return current
+    return exc
+
+
+def _classify_stream_error(exc: BaseException) -> tuple[str, str, bool, str]:
+    """Map exceptions to safe (code, message, retryable, root_error_type) tuples."""
+    root = _unwrap_stream_error(exc)
+    root_type = type(root).__name__
+    try:
+        from openai import APITimeoutError, RateLimitError
+    except ImportError:  # pragma: no cover
+        RateLimitError = ()  # type: ignore[misc, assignment]
+        APITimeoutError = ()  # type: ignore[misc, assignment]
+
+    status_code = getattr(root, "status_code", None) or getattr(root, "code", None)
+    if isinstance(root, RateLimitError) or status_code == 429:
+        return (
+            "RATE_LIMITED",
+            "The AI provider rate limit was reached. Please wait a moment and try again.",
+            True,
+            root_type,
+        )
+    if status_code == 503:
+        return (
+            "LLM_UNAVAILABLE",
+            "The AI provider is temporarily busy. Please try again shortly.",
+            True,
+            root_type,
+        )
+    if isinstance(root, (TimeoutError, httpx.TimeoutException, APITimeoutError)):
+        return (
+            "LLM_TIMEOUT",
+            "The AI provider took too long to respond. Please try again.",
+            True,
+            root_type,
+        )
+    if isinstance(root, AppError):
+        return (root.code, root.message, False, root_type)
+    return (
+        "AGENT_ERROR",
+        "Genie encountered an error while processing your request.",
+        False,
+        root_type,
+    )
+
+
+def _pending_switch_out(conv: Conversation) -> PendingSwitchOut | None:
+    if not conv.pending_switch_dish_id or not isinstance(conv.pending_switch_payload, dict):
+        return None
+    try:
+        return PendingSwitchOut.model_validate(conv.pending_switch_payload)
+    except Exception:
+        return None
+
+
 def _conv_summary(conv: Conversation) -> ConversationSummaryOut:
     return ConversationSummaryOut(
         id=conv.id,
@@ -50,9 +116,102 @@ def _conv_summary(conv: Conversation) -> ConversationSummaryOut:
         turn_count=conv.turn_count,
         has_pending_confirmation=bool(conv.pending_confirmation_hash),
         pending_requires_high_value=bool(conv.pending_requires_high_value),
+        pending_switch=_pending_switch_out(conv),
         created_at=conv.created_at,
         updated_at=conv.updated_at,
     )
+
+
+async def _persist_turn_state(
+    *,
+    conv_id: uuid.UUID,
+    user_id: uuid.UUID,
+    current_turn: int,
+    secret: str,
+    model_fallback: str,
+    result_out: AgentTurnResult,
+    error_code: str | None = None,
+    error_message: str | None = None,
+) -> dict[str, Any]:
+    """Persist dirty gate updates and assistant trace atomically (used on success AND failure)."""
+    model_name = result_out.model or model_fallback
+    cost = estimate_cost_usd(
+        model_name,
+        result_out.prompt_tokens,
+        result_out.completion_tokens,
+    )
+    usage: dict[str, Any] = {
+        "prompt_tokens": result_out.prompt_tokens,
+        "completion_tokens": result_out.completion_tokens,
+        "model": model_name,
+    }
+    if error_code is not None:
+        usage["error_code"] = error_code
+
+    async with get_session_factory()() as save_session:
+        conv_row = (
+            await save_session.execute(
+                select(Conversation).where(
+                    Conversation.id == conv_id,
+                    Conversation.user_id == user_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if conv_row is not None:
+            if result_out.gate_state_dirty and result_out.gate_state is not None:
+                if result_out.clear_pending_confirmation:
+                    conv_row.pending_confirmation_hash = None
+                    conv_row.pending_confirmation_enc = None
+                    conv_row.pending_requires_high_value = False
+                    conv_row.pending_preview_turn = None
+                    conv_row.high_value_challenge_turn = None
+                else:
+                    conv_row.pending_confirmation_hash = (
+                        result_out.gate_state.pending_confirmation_hash
+                    )
+                    conv_row.pending_requires_high_value = (
+                        result_out.gate_state.pending_requires_high_value
+                    )
+                    conv_row.pending_preview_turn = result_out.gate_state.pending_preview_turn
+                    conv_row.high_value_challenge_turn = (
+                        result_out.gate_state.high_value_challenge_turn
+                    )
+                    if result_out.new_confirmation_id:
+                        conv_row.pending_confirmation_enc = encrypt_ephemeral_token(
+                            result_out.new_confirmation_id, secret
+                        )
+            if result_out.switch_state_dirty and result_out.switch_state is not None:
+                if result_out.clear_pending_switch:
+                    conv_row.pending_switch_dish_id = None
+                    conv_row.pending_switch_quantity = None
+                    conv_row.pending_switch_cart_version = None
+                    conv_row.pending_switch_turn = None
+                    conv_row.pending_switch_payload = None
+                else:
+                    conv_row.pending_switch_dish_id = result_out.switch_state.dish_id
+                    conv_row.pending_switch_quantity = result_out.switch_state.quantity
+                    conv_row.pending_switch_cart_version = result_out.switch_state.cart_version
+                    conv_row.pending_switch_turn = result_out.switch_state.proposed_turn
+                    conv_row.pending_switch_payload = result_out.switch_state.payload
+            conv_row.updated_at = datetime.now(tz=UTC)
+
+        content = result_out.assistant_text or (error_message or "")
+        if content or result_out.tool_trace:
+            save_session.add(
+                ChatMessage(
+                    conversation_id=conv_id,
+                    user_id=user_id,
+                    turn_number=current_turn,
+                    role="assistant",
+                    content=content,
+                    tool_trace=result_out.tool_trace,
+                    token_usage=usage,
+                    estimated_cost_usd=cost,
+                )
+            )
+        await save_session.commit()
+    result_out.estimated_cost_usd = cost
+    return usage
 
 
 def get_llm_client() -> LLMClient:
@@ -130,6 +289,37 @@ async def get_conversation(
             for m in msgs
         ],
     )
+
+
+@router.delete(
+    "/api/v1/conversations/{conversation_id}/pending-switch",
+    response_model=ConversationSummaryOut,
+)
+async def dismiss_pending_switch(
+    conversation_id: uuid.UUID,
+    auth_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> ConversationSummaryOut:
+    """Zero-token dismissal for keeping the current cart during a restaurant conflict."""
+    conv = (
+        await session.execute(
+            select(Conversation).where(
+                Conversation.id == conversation_id,
+                Conversation.user_id == auth_user.user_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if conv is None:
+        raise NotFoundError("CONVERSATION_NOT_FOUND", "Conversation not found.")
+    conv.pending_switch_dish_id = None
+    conv.pending_switch_quantity = None
+    conv.pending_switch_cart_version = None
+    conv.pending_switch_turn = None
+    conv.pending_switch_payload = None
+    conv.updated_at = datetime.now(tz=UTC)
+    await session.commit()
+    await session.refresh(conv)
+    return _conv_summary(conv)
 
 
 @router.post("/api/chat")
@@ -220,6 +410,17 @@ async def chat_stream(
             pending_preview_turn=conv.pending_preview_turn,
             high_value_challenge_turn=conv.high_value_challenge_turn,
         )
+        switch_state = SwitchGateState(
+            dish_id=conv.pending_switch_dish_id,
+            quantity=conv.pending_switch_quantity,
+            cart_version=conv.pending_switch_cart_version,
+            proposed_turn=conv.pending_switch_turn,
+            payload=(
+                dict(conv.pending_switch_payload)
+                if isinstance(conv.pending_switch_payload, dict)
+                else None
+            ),
+        )
         await init_session.commit()
 
     profile_data = profile.model_dump(mode="json")
@@ -245,76 +446,42 @@ async def chat_stream(
                     user_message=user_message,
                     current_turn=current_turn,
                     gate_state=gate_state,
+                    switch_state=switch_state,
                     result_out=result_out,
                 ):
                     yield _sse_event(event_name, data)
         except Exception as exc:
+            err_code, err_msg, retryable, root_type = _classify_stream_error(exc)
             logger.error(
                 "chat_turn_failed",
                 conversation_id=str(conv_id),
-                error_type=type(exc).__name__,
+                error_code=err_code,
+                error_type=root_type,
+            )
+            await _persist_turn_state(
+                conv_id=conv_id,
+                user_id=user_id,
+                current_turn=current_turn,
+                secret=secret,
+                model_fallback=llm.model_name,
+                result_out=result_out,
+                error_code=err_code,
+                error_message=err_msg,
             )
             yield _sse_event(
                 "error",
-                {
-                    "code": "AGENT_ERROR",
-                    "message": "Genie encountered an error while processing your request.",
-                },
+                {"code": err_code, "message": err_msg, "retryable": retryable},
             )
             return
 
-        async with factory() as save_session:
-            conv_row = (
-                await save_session.execute(
-                    select(Conversation).where(
-                        Conversation.id == conv_id,
-                        Conversation.user_id == user_id,
-                    )
-                )
-            ).scalar_one_or_none()
-            if conv_row is not None:
-                if result_out.gate_state_dirty and result_out.gate_state is not None:
-                    if result_out.clear_pending_confirmation:
-                        conv_row.pending_confirmation_hash = None
-                        conv_row.pending_confirmation_enc = None
-                        conv_row.pending_requires_high_value = False
-                        conv_row.pending_preview_turn = None
-                        conv_row.high_value_challenge_turn = None
-                    else:
-                        conv_row.pending_confirmation_hash = (
-                            result_out.gate_state.pending_confirmation_hash
-                        )
-                        conv_row.pending_requires_high_value = (
-                            result_out.gate_state.pending_requires_high_value
-                        )
-                        conv_row.pending_preview_turn = result_out.gate_state.pending_preview_turn
-                        conv_row.high_value_challenge_turn = (
-                            result_out.gate_state.high_value_challenge_turn
-                        )
-                        if result_out.new_confirmation_id:
-                            conv_row.pending_confirmation_enc = encrypt_ephemeral_token(
-                                result_out.new_confirmation_id, secret
-                            )
-                conv_row.updated_at = datetime.now(tz=UTC)
-
-            usage = {
-                "prompt_tokens": result_out.prompt_tokens,
-                "completion_tokens": result_out.completion_tokens,
-                "model": result_out.model,
-            }
-            save_session.add(
-                ChatMessage(
-                    conversation_id=conv_id,
-                    user_id=user_id,
-                    turn_number=current_turn,
-                    role="assistant",
-                    content=result_out.assistant_text,
-                    tool_trace=result_out.tool_trace,
-                    token_usage=usage,
-                    estimated_cost_usd=result_out.estimated_cost_usd,
-                )
-            )
-            await save_session.commit()
+        usage = await _persist_turn_state(
+            conv_id=conv_id,
+            user_id=user_id,
+            current_turn=current_turn,
+            secret=secret,
+            model_fallback=llm.model_name,
+            result_out=result_out,
+        )
 
         yield _sse_event(
             "done",

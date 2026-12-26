@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AuthProvider, useAuth } from "./lib/auth";
 import { ChatWorkspace } from "./pages/ChatWorkspace";
+import { ConnectMcpPage } from "./pages/ConnectMcpPage";
 import { LoginPage } from "./pages/LoginPage";
 import { OrdersPage } from "./pages/OrdersPage";
 import { ProfilePage } from "./pages/ProfilePage";
@@ -50,6 +51,14 @@ export function App() {
             element={
               <ProtectedRoute>
                 <ProfilePage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/connect-mcp"
+            element={
+              <ProtectedRoute>
+                <ConnectMcpPage />
               </ProtectedRoute>
             }
           />

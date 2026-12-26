@@ -70,7 +70,12 @@ Unauthenticated (rate-limited `60/min/IP`). Provisions a fresh isolated user (`i
 | `GET /api/v1/cart` · `POST /api/v1/cart/items` · `PATCH /api/v1/cart/items/{dish_id}` · `DELETE /api/v1/cart/items/{dish_id}` · `DELETE /api/v1/cart` | Bearer / Cookie(+CSRF) | Shared `CartService` + `GuardrailEngine` |
 | `POST /api/v1/orders/preview` · `POST /api/v1/orders` · `GET /api/v1/orders` · `GET /api/v1/orders/{id}` · `POST /api/v1/orders/{id}/cancel` | Bearer / Cookie(+CSRF) | Shared `OrderService` |
 | `GET /api/v1/orders/{id}/stream` | Bearer / Cookie | **G3:** `fetch`-friendly SSE (`retry: 2000`, 2s tick, max 90s, zero idle DB conn) |
-| `POST /api/chat` | Bearer / Cookie(+CSRF, `20/min`) | **M4 / G1:** Streaming Genie SSE (`conversation`, `text_delta`, `tool_call`, `tool_result`, `guardrail_blocked`, `cart_updated`, `confirmation_required`, `order_placed`, `done`, `error`) |
-| `GET /api/v1/conversations` · `GET /api/v1/conversations/{id}` | Bearer / Cookie | Owner-only chat history (`404` on cross-user) |
+| `POST /api/chat` | Bearer / Cookie(+CSRF, `20/min`) | **M4 / G1:** Streaming Genie SSE (`conversation`, `text_delta`, `tool_call`, `tool_result`, `guardrail_blocked`, `cart_updated`, `restaurant_switch_required`, `confirmation_required`, `order_placed`, `done`, `error` incl. `RATE_LIMITED` / `LLM_TIMEOUT`) |
+| `GET /api/v1/conversations` · `GET /api/v1/conversations/{id}` | Bearer / Cookie | Owner-only chat history (`404` on cross-user; includes `pending_switch`) |
+| `DELETE /api/v1/conversations/{id}/pending-switch` | Bearer / Cookie(+CSRF) | Zero-token dismissal keeping the current cart (`404` on cross-user) |
+| `GET /api/v1/voice/status` | Bearer / Cookie | **Bonus (`FR-BON-001`):** STT capability check (`stt_enabled`, `model`, `max_seconds`, `max_bytes`) |
+| `POST /api/v1/voice/transcribe` | Bearer / Cookie(+CSRF, `10/min`, `4 MB` cap) | **Bonus (`FR-BON-001`):** `multipart/form-data` audio → Groq `whisper-large-v3-turbo` RAM-only STT (strict magic bytes, metadata-only audit log) |
+| `GET /api/v1/mcp/info` | Bearer / Cookie | Live `/mcp` metadata & 11 tools introspected from `FastMCP` |
+| `GET /api/v1/mcp/tokens` · `POST /api/v1/mcp/tokens` · `DELETE /api/v1/mcp/tokens/{id}` | Bearer / Cookie(+CSRF, `10/min` on POST) | Manage revocable personal `mcp` tokens (max 25 active, `1..90` day TTL, shown once, `404` BOLA & refuses revoking `session`/`eval` tokens) |
 
 *(Note: `?token=` query-parameter auth is strictly rejected across all endpoints.)*

@@ -89,7 +89,10 @@ class AuthToken(Base):
     __tablename__ = "auth_tokens"
     __table_args__ = (
         UniqueConstraint("token_hash", name="uq_auth_tokens_token_hash"),
-        CheckConstraint("token_type IN ('session','eval')", name="ck_auth_tokens_type"),
+        CheckConstraint("token_type IN ('session','eval','mcp')", name="ck_auth_tokens_type"),
+        CheckConstraint(
+            "label IS NULL OR length(label) <= 60", name="ck_auth_tokens_label_len"
+        ),
         Index("ix_auth_tokens_user_revoked", "user_id", "revoked_at"),
     )
 
@@ -101,6 +104,7 @@ class AuthToken(Base):
     )
     token_hash: Mapped[str] = mapped_column(Text, nullable=False)
     token_type: Mapped[str] = mapped_column(Text, nullable=False)
+    label: Mapped[str | None] = mapped_column(Text, nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -346,7 +350,13 @@ class OrderStatusEvent(Base):
 
 class Conversation(Base):
     __tablename__ = "conversations"
-    __table_args__ = (Index("ix_conversations_user_updated", "user_id", "updated_at"),)
+    __table_args__ = (
+        CheckConstraint(
+            "pending_switch_quantity IS NULL OR (pending_switch_quantity BETWEEN 1 AND 50)",
+            name="ck_conv_pending_switch_qty",
+        ),
+        Index("ix_conversations_user_updated", "user_id", "updated_at"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(
@@ -365,6 +375,11 @@ class Conversation(Base):
     )
     pending_preview_turn: Mapped[int | None] = mapped_column(Integer, nullable=True)
     high_value_challenge_turn: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    pending_switch_dish_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pending_switch_quantity: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    pending_switch_cart_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    pending_switch_turn: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    pending_switch_payload: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

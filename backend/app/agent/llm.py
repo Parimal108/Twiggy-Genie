@@ -23,6 +23,8 @@ class LLMToolCall:
     call_id: str
     name: str
     arguments: dict[str, Any]
+    # Opaque Gemini 3.x reasoning state bytes; kept strictly in RAM for the current turn.
+    thought_signature: bytes | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,9 +82,31 @@ def _sanitize_schema_for_gemini(schema: Any) -> Any:
             return _sanitize_schema_for_gemini(merged)
 
     cleaned: dict[str, Any] = {}
-    skip_keys = {"title", "additionalProperties", "$defs", "$schema", "default"}
+    skip_keys = {
+        "title",
+        "additionalProperties",
+        "$defs",
+        "$schema",
+        "default",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+    }
     for key, val in schema.items():
         if key in skip_keys:
+            if (
+                key == "exclusiveMinimum"
+                and isinstance(val, int)
+                and schema.get("type") == "integer"
+                and "minimum" not in schema
+            ):
+                cleaned["minimum"] = val + 1
+            elif (
+                key == "exclusiveMaximum"
+                and isinstance(val, int)
+                and schema.get("type") == "integer"
+                and "maximum" not in schema
+            ):
+                cleaned["maximum"] = val - 1
             continue
         cleaned[key] = _sanitize_schema_for_gemini(val)
     return cleaned
@@ -121,7 +145,12 @@ class GoogleGeminiClient:
                     parts.append(types.Part.from_text(text=msg.content))
                 for tc in msg.tool_calls:
                     parts.append(
-                        types.Part.from_function_call(name=tc.name, args=dict(tc.arguments))
+                        types.Part(
+                            function_call=types.FunctionCall(
+                                name=tc.name, args=dict(tc.arguments)
+                            ),
+                            thought_signature=tc.thought_signature,
+                        )
                     )
                 if parts:
                     contents.append(types.Content(role="model", parts=parts))
@@ -186,11 +215,14 @@ class GoogleGeminiClient:
                 fn_call = getattr(part, "function_call", None)
                 if fn_call is not None and getattr(fn_call, "name", None):
                     raw_args = getattr(fn_call, "args", None) or {}
+                    raw_sig = getattr(part, "thought_signature", None)
+                    sig_bytes = raw_sig if isinstance(raw_sig, bytes) else None
                     calls.append(
                         LLMToolCall(
                             call_id=getattr(fn_call, "id", None) or f"gem_{idx}_{fn_call.name}",
                             name=str(fn_call.name),
                             arguments=dict(raw_args),
+                            thought_signature=sig_bytes,
                         )
                     )
 

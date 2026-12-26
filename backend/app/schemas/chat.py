@@ -15,12 +15,27 @@ class ChatRequest(BaseModel):
     conversation_id: uuid.UUID | None = None
 
 
+class PendingSwitchOut(BaseModel):
+    current_restaurant_id: str
+    current_restaurant_name: str
+    current_item_count: int
+    current_total_inr: int
+    cart_version: int
+    requested_restaurant_id: str
+    requested_restaurant_name: str
+    requested_dish_id: str
+    requested_dish_name: str
+    requested_unit_price_inr: int
+    requested_quantity: int
+
+
 class ConversationSummaryOut(BaseModel):
     id: uuid.UUID
     title: str
     turn_count: int
     has_pending_confirmation: bool
     pending_requires_high_value: bool
+    pending_switch: PendingSwitchOut | None = None
     created_at: datetime
     updated_at: datetime
 

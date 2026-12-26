@@ -7,10 +7,16 @@ from decimal import Decimal
 PRICING_SNAPSHOT_DATE = "2026-12"
 
 _MODEL_PRICING_PER_1M: dict[str, tuple[Decimal, Decimal]] = {
+    "gemini-3.5-flash-lite": (Decimal("0.30"), Decimal("2.50")),
+    "gemini-3.1-flash-lite": (Decimal("0.30"), Decimal("2.50")),
+    "gemini-3.5-flash": (Decimal("0.30"), Decimal("2.50")),
     "gemini-2.5-flash": (Decimal("0.30"), Decimal("2.50")),
     "gemini-2.0-flash": (Decimal("0.10"), Decimal("0.40")),
     "gemini-1.5-flash": (Decimal("0.075"), Decimal("0.30")),
     "gpt-4o-mini": (Decimal("0.15"), Decimal("0.60")),
+    "openai/gpt-oss-120b": (Decimal("0.33"), Decimal("0.71")),
+    "openai/gpt-oss-20b": (Decimal("0.17"), Decimal("0.36")),
+    "qwen/qwen3.8-27b": (Decimal("0.80"), Decimal("4.00")),
     "llama-3.3-70b-versatile": (Decimal("0.59"), Decimal("0.79")),
     "llama-3.1-8b-instant": (Decimal("0.05"), Decimal("0.08")),
 }

@@ -50,6 +50,10 @@ class Settings(BaseSettings):
     groq_api_key: SecretStr | None = None
     openrouter_api_key: SecretStr | None = None
 
+    voice_stt_enabled: bool = True
+    voice_stt_model: str = "whisper-large-v3-turbo"
+    voice_max_bytes: int = Field(default=3_500_000, ge=10_000, le=4_000_000)
+
     @property
     def allowed_origins_list(self) -> list[str]:
         return [

@@ -80,7 +80,10 @@ def verify_csrf_if_cookie(request: Request, token_source: str | None) -> None:
 
     if has_body:
         content_type = request.headers.get("content-type", "").lower()
-        if not content_type.startswith("application/json"):
+        allow_multipart = request.url.path == "/api/v1/voice/transcribe"
+        valid_json = content_type.startswith("application/json")
+        valid_multipart = allow_multipart and content_type.startswith("multipart/form-data")
+        if not (valid_json or valid_multipart):
             raise ForbiddenError(
                 "CSRF_CONTENT_TYPE_REJECTED",
                 "JSON Content-Type is required for cookie-authenticated mutations.",

@@ -5,6 +5,7 @@ import {
   LogOut,
   MapPin,
   MessageSquare,
+  Plug,
   Plus,
   RotateCcw,
   Sparkles,
@@ -94,6 +95,10 @@ export function Sidebar({
         <Link to="/profile" className={navClass("/profile")}>
           <User className="h-4 w-4" />
           <span>Profile & safety</span>
+        </Link>
+        <Link to="/connect-mcp" className={navClass("/connect-mcp")}>
+          <Plug className="h-4 w-4" />
+          <span>Connect MCP</span>
         </Link>
       </nav>
 

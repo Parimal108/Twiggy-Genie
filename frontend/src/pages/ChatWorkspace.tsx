@@ -11,9 +11,17 @@ import type {
   ConversationSummary,
   Order,
   PastOrderUsual,
+  PendingSwitch,
   PreviewOrder,
   ToolTraceEntry,
 } from "../types/api";
+
+const CART_MUTATING_TOOL_NAMES = new Set([
+  "add_to_cart",
+  "update_cart_item",
+  "remove_from_cart",
+  "clear_cart",
+]);
 
 export function ChatWorkspace() {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
@@ -28,7 +36,11 @@ export function ChatWorkspace() {
   const [sending, setSending] = useState(false);
   const [pendingHighValue, setPendingHighValue] = useState(false);
   const [hasPendingConfirmation, setHasPendingConfirmation] = useState(false);
+  const [pendingSwitch, setPendingSwitch] = useState<PendingSwitch | null>(null);
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const [voiceMaxSeconds, setVoiceMaxSeconds] = useState(30);
   const [error, setError] = useState<string | null>(null);
+  const [errorRetryable, setErrorRetryable] = useState(false);
 
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [mobileCartOpen, setMobileCartOpen] = useState(false);
@@ -57,6 +69,13 @@ export function ChatWorkspace() {
 
   useEffect(() => {
     void loadSidebarData();
+    void api
+      .voiceStatus()
+      .then((vs) => {
+        setVoiceEnabled(vs.stt_enabled);
+        setVoiceMaxSeconds(vs.max_seconds);
+      })
+      .catch(() => setVoiceEnabled(false));
   }, [loadSidebarData]);
 
   const refreshCart = useCallback(async () => {
@@ -73,6 +92,7 @@ export function ChatWorkspace() {
     setStreamingText("");
     setStreamingTools([]);
     setError(null);
+    setErrorRetryable(false);
     setMobileNavOpen(false);
     try {
       const detail = await api.getConversation(id);
@@ -80,8 +100,10 @@ export function ChatWorkspace() {
       setMessages(detail.messages);
       setHasPendingConfirmation(detail.conversation.has_pending_confirmation);
       setPendingHighValue(detail.conversation.pending_requires_high_value);
+      setPendingSwitch(detail.conversation.pending_switch ?? null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load conversation.");
+      setErrorRetryable(false);
     }
   };
 
@@ -94,13 +116,54 @@ export function ChatWorkspace() {
     setStreamingTools([]);
     setHasPendingConfirmation(false);
     setPendingHighValue(false);
+    setPendingSwitch(null);
     setError(null);
+    setErrorRetryable(false);
     setMobileNavOpen(false);
+  };
+
+  const handleCartChange = (next: Cart): void => {
+    setCart(next);
+    if (next.items.length === 0) {
+      setHasPendingConfirmation(false);
+      setPendingHighValue(false);
+      setPendingSwitch(null);
+    } else if (pendingSwitch && next.version !== pendingSwitch.cart_version) {
+      setPendingSwitch(null);
+    }
+  };
+
+  const handleKeepCart = async (): Promise<void> => {
+    if (!activeConvId) {
+      setPendingSwitch(null);
+      return;
+    }
+    const keptName = pendingSwitch?.current_restaurant_name || "current";
+    try {
+      const updated = await api.dismissPendingSwitch(activeConvId);
+      setPendingSwitch(null);
+      setConversations((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `keep-${Date.now()}`,
+          turn_number: prev.length + 1,
+          role: "assistant",
+          content: `Kept your **${keptName}** cart unchanged.`,
+          tool_trace: [],
+          created_at: new Date().toISOString(),
+        },
+      ]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not dismiss switch prompt.");
+      setErrorRetryable(false);
+    }
   };
 
   const handleSend = async (text: string): Promise<void> => {
     setSending(true);
     setError(null);
+    setErrorRetryable(false);
     setStreamingText("");
     setStreamingTools([]);
 
@@ -178,23 +241,37 @@ export function ChatWorkspace() {
             syncTools();
           } else if (ev.event === "cart_updated") {
             void refreshCart();
-            // Any cart mutation (incl. clear_cart) invalidates any prior preview confirmation.
+            // Any cart mutation (incl. clear_cart) invalidates any prior preview or switch.
             setHasPendingConfirmation(false);
             setPendingHighValue(false);
+            setPendingSwitch(null);
+          } else if (ev.event === "restaurant_switch_required") {
+            setHasPendingConfirmation(false);
+            setPendingHighValue(false);
+            setPendingSwitch(ev.data as unknown as PendingSwitch);
           } else if (ev.event === "confirmation_required") {
             latestPreview = ev.data as unknown as PreviewOrder;
             setHasPendingConfirmation(true);
             setPendingHighValue(Boolean(ev.data.requires_high_value_ack));
+            setPendingSwitch(null);
           } else if (ev.event === "order_placed") {
             const placed = ev.data as unknown as Order;
             latestOrderId = placed.order_id;
             setActiveOrderId(placed.order_id);
             setHasPendingConfirmation(false);
             setPendingHighValue(false);
+            setPendingSwitch(null);
             void refreshCart();
             void api.preferences().then((p) => setUsuals(p.usuals));
           } else if (ev.event === "error") {
             setError(String(ev.data.message ?? "Genie could not complete this turn."));
+            setErrorRetryable(Boolean(ev.data.retryable));
+            const touchedCart = Array.from(traceMap.values()).some(
+              (t) => t.status === "ok" && CART_MUTATING_TOOL_NAMES.has(t.name)
+            );
+            if (touchedCart) {
+              void refreshCart();
+            }
           }
         }
       );
@@ -223,11 +300,13 @@ export function ChatWorkspace() {
         if (match) {
           setHasPendingConfirmation(match.has_pending_confirmation);
           setPendingHighValue(match.pending_requires_high_value);
+          setPendingSwitch(match.pending_switch ?? null);
         }
       }
     } catch (err) {
       if (controller.signal.aborted) return;
       setError(err instanceof Error ? err.message : "Could not send message.");
+      setErrorRetryable(false);
     } finally {
       if (chatAbortRef.current === controller) {
         chatAbortRef.current = null;
@@ -247,6 +326,7 @@ export function ChatWorkspace() {
     setActiveOrderId(order.order_id);
     setHasPendingConfirmation(false);
     setPendingHighValue(false);
+    setPendingSwitch(null);
     void refreshCart();
     void api.preferences().then((p) => setUsuals(p.usuals));
     setMessages((prev) => [
@@ -309,10 +389,16 @@ export function ChatWorkspace() {
             streamingText={streamingText}
             streamingTools={streamingTools}
             sending={sending}
+            cartHasItems={Boolean(cart && cart.items.length > 0)}
             pendingHighValue={pendingHighValue}
             hasPendingConfirmation={hasPendingConfirmation}
+            pendingSwitch={pendingSwitch}
+            voiceEnabled={voiceEnabled}
+            voiceMaxSeconds={voiceMaxSeconds}
             error={error}
+            errorRetryable={errorRetryable}
             onSend={(text) => void handleSend(text)}
+            onKeepCart={() => void handleKeepCart()}
           />
         </div>
 
@@ -320,7 +406,7 @@ export function ChatWorkspace() {
           <CartDrawer
             cart={cart}
             activeOrderId={activeOrderId}
-            onCartChange={setCart}
+            onCartChange={handleCartChange}
             onOrderPlaced={handleOrderPlacedDirect}
             onClearActiveOrder={() => setActiveOrderId(null)}
           />
@@ -380,7 +466,7 @@ export function ChatWorkspace() {
               <CartDrawer
                 cart={cart}
                 activeOrderId={activeOrderId}
-                onCartChange={setCart}
+                onCartChange={handleCartChange}
                 onOrderPlaced={handleOrderPlacedDirect}
                 onClearActiveOrder={() => setActiveOrderId(null)}
               />

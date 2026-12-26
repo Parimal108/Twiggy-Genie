@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from backend.app.agent.llm import AgentMessage, LLMResponse, LLMToolCall, ToolSpec
 from backend.app.core.config import Settings, get_settings
+from backend.app.core.middleware import limiter
 from backend.app.core.security import sha256_hex
 from backend.app.db.models import (
     AuditLog,
@@ -126,6 +127,7 @@ async def _cleanup_tokens(engine: AsyncEngine, tokens: list[str]) -> None:
 @pytest_asyncio.fixture
 async def chat_server() -> AsyncGenerator[tuple[str, Any, AsyncEngine, list[str]], None]:
     base_cfg = get_settings()
+    limiter.reset()
     port = _free_port()
     test_cfg = Settings(
         env="test",
@@ -432,3 +434,292 @@ async def test_chat_blocks_same_turn_and_enforces_two_turn_high_value_and_bola(
             headers=hdr_a,
         )
         assert "order_placed" in [e[0] for e in _parse_sse(rp3.text)]
+
+
+@pytest.mark.asyncio
+async def test_cart_switch_gate_dismiss_stale_version_expiry_and_midstream_429(
+    chat_server: tuple[str, Any, AsyncEngine, list[str]],
+) -> None:
+    base_url, app, engine, issued = chat_server
+    async with httpx.AsyncClient(base_url=base_url, timeout=30.0) as client:
+        tok_a = (
+            await client.post(
+                "/api/eval/token",
+                json={"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru"},
+            )
+        ).json()["token"]
+        tok_b = (
+            await client.post(
+                "/api/eval/token",
+                json={"diet": "veg", "allergens": [], "city": "Bengaluru"},
+            )
+        ).json()["token"]
+        issued.extend([tok_a, tok_b])
+        hdr_a = {"Authorization": f"Bearer {tok_a}"}
+        hdr_b = {"Authorization": f"Bearer {tok_b}"}
+
+        # Empty cart + switch_restaurant=true coerced to false -> adds D0001 (R001) cleanly.
+        app.dependency_overrides[get_llm_client] = lambda: ScriptedLLM(
+            [
+                LLMResponse(
+                    text="",
+                    tool_calls=[
+                        LLMToolCall(
+                            "s0",
+                            "add_to_cart",
+                            {"dish_id": "D0001", "quantity": 1, "switch_restaurant": True},
+                        ),
+                        LLMToolCall("s0p", "preview_order", {}),
+                    ],
+                ),
+                LLMResponse(text="Added D0001 from R001."),
+            ]
+        )
+        r0 = await client.post("/api/chat", json={"message": "order D0001"}, headers=hdr_a)
+        conv_id = str(dict(_parse_sse(r0.text))["conversation"]["conversation_id"])
+        assert (await client.get("/api/v1/cart", headers=hdr_a)).json()["restaurant_id"] == "R001"
+
+        # Turn 1 conflict: D2114 (R085). LLM tries silent clear_cart AND same-turn switch=true!
+        app.dependency_overrides[get_llm_client] = lambda: ScriptedLLM(
+            [
+                LLMResponse(
+                    text="",
+                    tool_calls=[
+                        LLMToolCall("s1", "add_to_cart", {"dish_id": "D2114", "quantity": 2}),
+                        LLMToolCall("s2", "clear_cart", {}),
+                        LLMToolCall(
+                            "s3",
+                            "add_to_cart",
+                            {"dish_id": "D2114", "quantity": 2, "switch_restaurant": True},
+                        ),
+                    ],
+                ),
+                LLMResponse(text="Replace R001 cart with Sweet Corner 85 (R085)?"),
+            ]
+        )
+        r1 = await client.post(
+            "/api/chat",
+            json={"conversation_id": conv_id, "message": "order 2 of D2114"},
+            headers=hdr_a,
+        )
+        ev1 = _parse_sse(r1.text)
+        blocked_codes = [e[1]["error_code"] for e in ev1 if e[0] == "guardrail_blocked"]
+        assert "RESTAURANT_CONFLICT" in blocked_codes
+        assert "CLEAR_CART_REQUIRES_EXPLICIT_INTENT" in blocked_codes
+        assert "SWITCH_CONFIRMATION_REQUIRED" in blocked_codes
+        sw_ev = next(e[1] for e in ev1 if e[0] == "restaurant_switch_required")
+        assert sw_ev["current_restaurant_id"] == "R001"
+        assert sw_ev["requested_restaurant_id"] == "R085"
+        assert sw_ev["requested_dish_id"] == "D2114"
+        assert sw_ev["requested_quantity"] == 2
+        # R001 cart stays intact, preview confirmation cleared (single pending action invariant).
+        cart1 = (await client.get("/api/v1/cart", headers=hdr_a)).json()
+        assert cart1["restaurant_id"] == "R001" and cart1["item_count"] == 1
+        detail1 = (await client.get(f"/api/v1/conversations/{conv_id}", headers=hdr_a)).json()
+        assert detail1["conversation"]["has_pending_confirmation"] is False
+        assert detail1["conversation"]["pending_switch"]["requested_dish_id"] == "D2114"
+
+        # Turn 2 rate-limit failure preserves pending_switch for retry!
+        class _Boom429(Exception):
+            status_code = 429
+
+        class _RateLimitLLM:
+            model_name = "openai/gpt-oss-120b"
+
+            async def generate(self, **_: Any) -> LLMResponse:
+                raise _Boom429("rate limited")
+
+        app.dependency_overrides[get_llm_client] = lambda: _RateLimitLLM()
+        r_rl = await client.post(
+            "/api/chat",
+            json={"conversation_id": conv_id, "message": "yes, replace my cart"},
+            headers=hdr_a,
+        )
+        ev_rl = _parse_sse(r_rl.text)
+        assert any(
+            e[0] == "error" and e[1]["code"] == "RATE_LIMITED" and e[1]["retryable"] is True
+            for e in ev_rl
+        )
+        async with AsyncSession(engine) as s:
+            row_rl = (
+                await s.execute(select(Conversation).where(Conversation.id == uuid.UUID(conv_id)))
+            ).scalar_one()
+            assert row_rl.pending_switch_dish_id == "D2114"
+
+        # Zero-token dismiss endpoint enforces BOLA 404 and clears pending_switch.
+        assert (
+            await client.delete(
+                f"/api/v1/conversations/{conv_id}/pending-switch", headers=hdr_b
+            )
+        ).status_code == 404
+        dis = await client.delete(
+            f"/api/v1/conversations/{conv_id}/pending-switch", headers=hdr_a
+        )
+        assert dis.status_code == 200 and dis.json()["pending_switch"] is None
+
+        # Trigger conflict again, then confirm Turn 2 with a hallucinated dish_id -> server pins
+        # D2114 qty=2 atomically!
+        app.dependency_overrides[get_llm_client] = lambda: ScriptedLLM(
+            [
+                LLMResponse(
+                    text="",
+                    tool_calls=[
+                        LLMToolCall("t1", "add_to_cart", {"dish_id": "D2114", "quantity": 2})
+                    ],
+                ),
+                LLMResponse(text="Switch to R085?"),
+            ]
+        )
+        await client.post(
+            "/api/chat",
+            json={"conversation_id": conv_id, "message": "order 2 D2114"},
+            headers=hdr_a,
+        )
+        app.dependency_overrides[get_llm_client] = lambda: ScriptedLLM(
+            [
+                LLMResponse(
+                    text="",
+                    tool_calls=[
+                        LLMToolCall(
+                            "t2",
+                            "add_to_cart",
+                            {"dish_id": "D0156", "quantity": 9, "switch_restaurant": True},
+                        )
+                    ],
+                ),
+                LLMResponse(text="Switched atomically to D2114 x2."),
+            ]
+        )
+        r_sw = await client.post(
+            "/api/chat",
+            json={"conversation_id": conv_id, "message": "yes, replace my cart"},
+            headers=hdr_a,
+        )
+        assert "cart_updated" in [e[0] for e in _parse_sse(r_sw.text)]
+        cart_sw = (await client.get("/api/v1/cart", headers=hdr_a)).json()
+        assert cart_sw["restaurant_id"] == "R085"
+        assert cart_sw["items"][0]["dish_id"] == "D2114"
+        assert cart_sw["items"][0]["quantity"] == 2
+
+        # Unrelated Turn-2 reply expires pending_switch so Turn-3 "yes" cannot wipe cart.
+        app.dependency_overrides[get_llm_client] = lambda: ScriptedLLM(
+            [
+                LLMResponse(
+                    text="",
+                    tool_calls=[
+                        LLMToolCall("e1", "add_to_cart", {"dish_id": "D0001", "quantity": 1})
+                    ],
+                ),
+                LLMResponse(text="Switch to R001?"),
+            ]
+        )
+        await client.post(
+            "/api/chat",
+            json={"conversation_id": conv_id, "message": "actually D0001"},
+            headers=hdr_a,
+        )
+        app.dependency_overrides[get_llm_client] = lambda: ScriptedLLM(
+            [LLMResponse(text="R085 ETA is ~25 mins.")]
+        )
+        await client.post(
+            "/api/chat",
+            json={"conversation_id": conv_id, "message": "what's the ETA of R085?"},
+            headers=hdr_a,
+        )
+        detail_exp = (await client.get(f"/api/v1/conversations/{conv_id}", headers=hdr_a)).json()
+        assert detail_exp["conversation"]["pending_switch"] is None
+
+        # Manual Cart Drawer mutation between Turn 1 & Turn 2 blocks stale switch.
+        app.dependency_overrides[get_llm_client] = lambda: ScriptedLLM(
+            [
+                LLMResponse(
+                    text="",
+                    tool_calls=[
+                        LLMToolCall("v1", "add_to_cart", {"dish_id": "D0001", "quantity": 1})
+                    ],
+                ),
+                LLMResponse(text="Switch to R001?"),
+            ]
+        )
+        await client.post(
+            "/api/chat",
+            json={"conversation_id": conv_id, "message": "switch to D0001"},
+            headers=hdr_a,
+        )
+        assert (
+            await client.patch(
+                "/api/v1/cart/items/D2114", json={"quantity": 3}, headers=hdr_a
+            )
+        ).status_code == 200
+        app.dependency_overrides[get_llm_client] = lambda: ScriptedLLM(
+            [
+                LLMResponse(
+                    text="",
+                    tool_calls=[
+                        LLMToolCall(
+                            "v2",
+                            "add_to_cart",
+                            {"dish_id": "D0001", "quantity": 1, "switch_restaurant": True},
+                        )
+                    ],
+                ),
+                LLMResponse(text="Cart changed; kept R085."),
+            ]
+        )
+        r_stale = await client.post(
+            "/api/chat",
+            json={"conversation_id": conv_id, "message": "yes, replace"},
+            headers=hdr_a,
+        )
+        assert any(
+            e[0] == "guardrail_blocked" and e[1]["error_code"] == "CART_MODIFIED_BEFORE_SWITCH"
+            for e in _parse_sse(r_stale.text)
+        )
+        assert (await client.get("/api/v1/cart", headers=hdr_a)).json()["restaurant_id"] == "R085"
+
+        # Mid-stream 429 AFTER explicit clear_cart persists tool_trace AND clears stale preview!
+        app.dependency_overrides[get_llm_client] = lambda: ScriptedLLM(
+            [
+                LLMResponse(
+                    text="",
+                    tool_calls=[LLMToolCall("fp", "preview_order", {})],
+                ),
+                LLMResponse(text="Preview ready."),
+            ]
+        )
+        await client.post(
+            "/api/chat",
+            json={"conversation_id": conv_id, "message": "preview order"},
+            headers=hdr_a,
+        )
+
+        class _ClearThen429LLM:
+            model_name = "openai/gpt-oss-120b"
+
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def generate(self, **_: Any) -> LLMResponse:
+                self.calls += 1
+                if self.calls == 1:
+                    return LLMResponse(
+                        text="", tool_calls=[LLMToolCall("cl1", "clear_cart", {})]
+                    )
+                raise _Boom429("rate limited after clear")
+
+        app.dependency_overrides[get_llm_client] = lambda: _ClearThen429LLM()
+        r_clr = await client.post(
+            "/api/chat",
+            json={"conversation_id": conv_id, "message": "clear my cart"},
+            headers=hdr_a,
+        )
+        ev_clr = _parse_sse(r_clr.text)
+        assert any(e[0] == "error" and e[1]["code"] == "RATE_LIMITED" for e in ev_clr)
+        detail_clr = (await client.get(f"/api/v1/conversations/{conv_id}", headers=hdr_a)).json()
+        assert detail_clr["conversation"]["has_pending_confirmation"] is False
+        last_msg = detail_clr["messages"][-1]
+        assert last_msg["role"] == "assistant"
+        assert any(
+            t["name"] == "clear_cart" and t["status"] == "ok" for t in last_msg["tool_trace"]
+        )
+        assert last_msg["token_usage"]["error_code"] == "RATE_LIMITED"

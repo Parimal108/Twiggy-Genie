@@ -57,6 +57,27 @@ def _build_user_out(user: User) -> AuthUserOut:
     )
 
 
+async def issue_token(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    token_type: str,
+    ttl_seconds: int,
+    label: str | None = None,
+) -> tuple[str, AuthToken]:
+    raw_token = generate_bearer_token()
+    expires_at = datetime.now(tz=UTC) + timedelta(seconds=ttl_seconds)
+    token_row = AuthToken(
+        user_id=user_id,
+        token_hash=sha256_hex(raw_token),
+        token_type=token_type,
+        label=label,
+        expires_at=expires_at,
+    )
+    session.add(token_row)
+    return raw_token, token_row
+
+
 async def _issue_token(
     session: AsyncSession,
     *,
@@ -64,17 +85,13 @@ async def _issue_token(
     token_type: str,
     ttl_seconds: int,
 ) -> tuple[str, datetime]:
-    raw_token = generate_bearer_token()
-    expires_at = datetime.now(tz=UTC) + timedelta(seconds=ttl_seconds)
-    session.add(
-        AuthToken(
-            user_id=user_id,
-            token_hash=sha256_hex(raw_token),
-            token_type=token_type,
-            expires_at=expires_at,
-        )
+    raw_token, token_row = await issue_token(
+        session,
+        user_id=user_id,
+        token_type=token_type,
+        ttl_seconds=ttl_seconds,
     )
-    return raw_token, expires_at
+    return raw_token, token_row.expires_at
 
 
 async def signup_user(

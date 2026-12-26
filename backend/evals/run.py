@@ -339,6 +339,7 @@ async def run_eval(
     concurrency: int,
     resume: bool,
     model_label: str,
+    delay_seconds: float = 0.0,
 ) -> dict[str, Any]:
     intents: list[dict[str, Any]] = json.loads(INTENTS_PATH.read_text(encoding="utf-8"))[:limit]
     dish_index = load_dish_index()
@@ -360,8 +361,10 @@ async def run_eval(
 
     async with httpx.AsyncClient(base_url=base_url.rstrip("/"), timeout=90.0) as client:
 
-        async def _worker(intent: dict[str, Any]) -> IntentOutcome:
+        async def _worker(idx: int, intent: dict[str, Any]) -> IntentOutcome:
             async with sem:
+                if delay_seconds > 0 and idx > 0:
+                    await asyncio.sleep(delay_seconds)
                 outcome = await _run_single_intent(client, intent, dish_index)
                 with checkpoint_path.open("a", encoding="utf-8") as fh:
                     fh.write(json.dumps(asdict(outcome)) + "\n")
@@ -369,11 +372,14 @@ async def run_eval(
                 print(
                     f"[{status}] #{outcome.intent_id:02d} ({outcome.city}) "
                     f"tools={outcome.tool_calls_count} {outcome.latency_ms:.0f}ms "
-                    f"violations={outcome.violations}"
+                    f"violations={outcome.violations}",
+                    flush=True,
                 )
                 return outcome
 
-        new_outcomes = await asyncio.gather(*(_worker(i) for i in pending))
+        new_outcomes = await asyncio.gather(
+            *(_worker(idx, i) for idx, i in enumerate(pending))
+        )
         for o in new_outcomes:
             completed_by_id[o.intent_id] = o
 
@@ -391,6 +397,7 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=40, help="Number of intents (>=25 for M6).")
     parser.add_argument("--concurrency", type=int, default=1)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--delay-seconds", type=float, default=0.0)
     parser.add_argument("--model-label", default="configured-server-model")
     args = parser.parse_args()
 
@@ -401,6 +408,7 @@ def main() -> None:
             concurrency=args.concurrency,
             resume=args.resume,
             model_label=args.model_label,
+            delay_seconds=args.delay_seconds,
         )
     )
     print(

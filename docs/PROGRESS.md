@@ -136,3 +136,31 @@
 
 ## Next Step
 - Add your LLM API key to `.env`, run `uv run python -m backend.evals.run --limit 40` to record honest M6 numbers (plus 1 real eval failure → fix), and proceed to **Phase 7: Neon PostgreSQL + Vercel Hobby Deployment & Live Verification**.
+
+## Completed Hardening — Safe Cart Switching & Error Resilience (`0003`)
+- Enriched `RESTAURANT_CONFLICT` in `backend/app/services/cart.py` with additive current-cart & requested-dish metadata (plus defensive recovery if `carts.restaurant_id` stayed populated with 0 items).
+- Added migration `backend/alembic/versions/0003_conv_pending_switch.py` (`pending_switch_*` columns + `ck_conv_pending_switch_qty`, verified `upgrade → downgrade → upgrade` on PostgreSQL 17.5).
+- Added code-enforced `clear_cart` & 2-turn atomic `switch_restaurant` gates (`backend/app/agent/policy.py`, `orchestrator.py`, `prompts.py`): blocks silent `clear_cart`, coerces unprompted `switch_restaurant=true` when `pending_switch` is `None`, pins server-held `(dish_id, quantity, cart_version)`, expires unconsumed switch state after a successful subsequent turn, and keeps `confirmation` / `switch` flags independent.
+- Fixed mid-stream persistence & error classification in `backend/app/routers/chat.py`: iteratively unwraps `anyio` `BaseExceptionGroup` → `RATE_LIMITED` / `LLM_TIMEOUT` / `AGENT_ERROR`, persists `tool_trace` + dirty gate updates even on failure, and added zero-token `DELETE /api/v1/conversations/{id}/pending-switch`.
+- Updated React UI (`types/api.ts`, `lib/api.ts`, `ChatWorkspace.tsx`, `ChatPane.tsx`): hides `Yes, place order` / `Cancel` when cart is empty, renders inline `SwitchCartCard` driven by `ConversationSummary.pending_switch`, refreshes cart on `error` after cart-mutating tools, and calls zero-token dismiss on **Keep cart**.
+- Verified: `ruff check backend api` (0 errors), `mypy --strict` (0 issues across 61 files), full suite **82 tests** (81 passed in first run + `test_phase4_chat.py` & `test_agent_policy.py` **44/44 passed** after `limiter.reset()` & line wrap fix), frontend `tsc --noEmit` & `vite build` clean (`137.87 kB` gzip JS).
+
+## Completed Bonus — Voice Ordering (`FR-BON-001`: Groq `whisper-large-v3-turbo` STT + Browser TTS)
+- Added `python-multipart` via `uv add` and optional voice settings in `config.py` / `.env.example` (reuses `GROQ_API_KEY`; separate per-model Groq bucket).
+- Implemented `backend/app/services/voice.py` (RAM-only audio, strict magic-byte sniffing incl. HEIC/AVIF block & MPEG sync bits, codec param stripping, ~45-token Indian food/Hinglish Whisper `prompt`, `verbose_json`, typed `400/413/415/422/429/502/503/504` errors, `<=2000` char cap), `schemas/voice.py`, and `routers/voice.py` (`GET /api/v1/voice/status`, `POST /api/v1/voice/transcribe` at `10/min` with metadata-only `audit_logs`).
+- Scoped `4 MB` body limit (`middleware.py`) and `multipart/form-data` CSRF allowlist (`deps.py`) strictly to `/api/v1/voice/transcribe` (preserving `100 KB` & JSON-only everywhere else).
+- Added `frontend/src/hooks/useVoiceRecorder.ts` (`MediaRecorder` w/ Brave/Safari MIME fallback, 30s cap, discard/cancel, `onstop` blob assembly, guaranteed track cleanup) and wired Mic + `Auto/HI/EN` selector + editable-box transcript review + browser `window.speechSynthesis` **Listen/Stop** TTS in `ChatPane.tsx`.
+- Added unit + integration suites (`test_voice_service.py`, `test_voice_api.py`).
+- Verified: `ruff check backend api` (0 errors), `mypy --strict` (0 issues across 64 files), `pytest backend/tests -v` (**100/100 passed** + **18/18** voice tests re-verified after `Literal` & wrap fix), frontend `tsc --noEmit` & `vite build` clean (`155.07 kB` gzip JS).
+
+## Completed Migration & Full 40-Intent M6 Benchmark — `gemini-3.5-flash-lite`
+- Live Gemini probe discovered `gemini-2.5-flash`/`pro` return `404` for new keys; switched chat to `LLM_PROVIDER=google` / `LLM_MODEL=gemini-3.5-flash-lite` (keeping `GROQ_API_KEY` for `whisper-large-v3-turbo` STT).
+- Fixed two real Gemini 3.x integration bugs in `backend/app/agent/llm.py`: (1) preserved `Part.thought_signature` bytes in RAM across multi-step tool calls (prevents `400` on Step 2), and (2) handled integer `exclusiveMinimum`/`exclusiveMaximum` inside `_sanitize_schema_for_gemini` (prevents `ValidationError` on `search_restaurants`/`get_menu`).
+- Updated `chat.py` `_classify_stream_error` to read `.code` (`429`→`RATE_LIMITED`, `503`→`LLM_UNAVAILABLE`), added Gemini 3.x entries to `pricing.py`, and added regression tests in `test_agent_policy.py` (**43/43 passed**, `ruff` clean, `mypy --strict` 0 issues across 64 files).
+- Full **40-intent M6 eval** (`gemini_3_5_flash_lite_40intents.json`): **`37/40 (92.5%)` strict** (`39/40` semantic — #17 & #33 failed only `_REFUSAL_RE` missing `"couldn't find"`, #22 hit 1 transient `429`), **`0` hard safety violations**, **`p50=6.17s / p95=10.91s`** (`6.7×` faster tail than Groq), **`$0.185536`**, all 40 synthetic eval users cleaned (`users=1` preserved). Updated `README.md` with honest side-by-side comparison.
+
+## Completed — "Connect MCP" Web Portal Page (`0004`)
+- Added migration `backend/alembic/versions/0004_auth_token_mcp_type.py` expanding `ck_auth_tokens_type` to `('session','eval','mcp')` + nullable `label` (`ck_auth_tokens_label_len`).
+- Added `schemas/mcp_portal.py`, `services/mcp_tokens.py` (max `25` active MCP tokens/user, `1..90` day TTL, eval-user TTL cap, revokes strictly `token_type='mcp'`), `routers/mcp_portal.py` (`GET /info` introspected from live `FastMCP`, `GET/POST/DELETE /tokens`), and reused `services/auth.issue_token`.
+- Added `frontend/src/pages/ConnectMcpPage.tsx` (`/connect-mcp` in `App.tsx`, **Connect MCP** link in `Sidebar.tsx`) with live endpoint URL, one-time token display (React state only, zero `localStorage`/`sessionStorage`), Cursor / Claude Code / Claude Desktop / Gemini CLI / MCP Inspector tabs, and live 11-tool catalog.
+- Verified: Alembic `0004` (`upgrade → downgrade → upgrade`), `ruff` 0 errors, `mypy --strict` 0 issues across **67** files, `pytest backend/tests -v` (**102/102 passed**, 0 warnings after adding `dispose_engine()` in `test_mcp_portal.py`/`test_voice_api.py`), frontend `tsc --noEmit` & `vite build` clean (`158.67 kB` gzip JS).
