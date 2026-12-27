@@ -22,7 +22,11 @@ from backend.app.schemas.catalog import (
     SearchRestaurantsOut,
 )
 from backend.app.schemas.common import find_untracked_allergens, normalize_entity_id
-from backend.app.services.guardrails import check_dish_compatibility, sanitize_untrusted_text
+from backend.app.services.guardrails import (
+    build_city_warning,
+    check_dish_compatibility,
+    sanitize_untrusted_text,
+)
 
 
 def _build_dish_out(
@@ -316,6 +320,11 @@ async def get_menu(
         warning = (
             f"{rest.name} ({rest.id}) is currently closed and cannot accept orders."
         )
+    city_warning = (
+        build_city_warning(rest.city, rest.name, rest.id, profile.city)
+        if profile is not None
+        else None
+    )
 
     summary = RestaurantSummaryOut(
         id=rest.id,
@@ -340,5 +349,6 @@ async def get_menu(
         restaurant=summary,
         dishes=dish_outs,
         warning=warning,
+        city_warning=city_warning,
         untracked_allergens=untracked,
     )

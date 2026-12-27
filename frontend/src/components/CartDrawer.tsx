@@ -132,7 +132,10 @@ export function CartDrawer({
             <div className="rounded-xl bg-surface-muted px-3 py-2.5">
               <p className="text-sm font-semibold text-ink">{cart.restaurant_name}</p>
               <div className="mt-1 flex items-center gap-3 text-xs text-ink-muted">
-                <span className="font-mono">{cart.restaurant_id}</span>
+                <span className="font-mono">
+                  {cart.restaurant_id}
+                  {cart.restaurant_city ? ` · ${cart.restaurant_city}` : ""}
+                </span>
                 {cart.eta_minutes !== null && (
                   <span className="flex items-center gap-1">
                     <Clock className="h-3 w-3" />
@@ -156,6 +159,13 @@ export function CartDrawer({
               <div className="flex items-start gap-2 rounded-xl border border-warn/25 bg-warn-soft px-3 py-2 text-xs text-warn">
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span>{cart.budget_warning}</span>
+              </div>
+            )}
+
+            {cart.city_warning && (
+              <div className="flex items-start gap-2 rounded-xl border border-warn/30 bg-warn-soft px-3 py-2 text-xs text-warn">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{cart.city_warning}</span>
               </div>
             )}
 
@@ -229,6 +239,11 @@ export function CartDrawer({
                   ETA: <span className="text-ink">{preview.eta_minutes} min</span> · Total:{" "}
                   <span className="font-semibold text-ink">₹{preview.total_inr}</span>
                 </p>
+                {preview.city_warning && (
+                  <p className="mt-2 rounded-lg bg-warn-soft px-2 py-1 font-medium text-warn">
+                    {preview.city_warning}
+                  </p>
+                )}
                 {preview.requires_high_value_ack && hvAcknowledged && (
                   <p className="mt-2 rounded-lg bg-warn-soft px-2 py-1 font-medium text-warn">
                     Final confirmation: click below to confirm placing ₹{preview.total_inr}.

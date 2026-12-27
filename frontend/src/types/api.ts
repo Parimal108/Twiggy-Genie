@@ -79,6 +79,7 @@ export interface Cart {
   currency: string;
   restaurant_id: string | null;
   restaurant_name: string | null;
+  restaurant_city: string | null;
   restaurant_is_open: boolean | null;
   items: CartItem[];
   item_count: number;
@@ -90,6 +91,7 @@ export interface Cart {
   version: number;
   high_value_order: boolean;
   budget_warning: string | null;
+  city_warning: string | null;
   untracked_allergens: string[];
 }
 
@@ -106,6 +108,7 @@ export interface PreviewOrder {
   expires_at: string;
   restaurant_id: string;
   restaurant_name: string;
+  restaurant_city?: string;
   delivery_address: DeliveryAddress;
   items: CartItem[];
   subtotal_inr: number;
@@ -114,6 +117,7 @@ export interface PreviewOrder {
   total_inr: number;
   eta_minutes: number;
   requires_high_value_ack: boolean;
+  city_warning?: string | null;
   warnings: string[];
 }
 

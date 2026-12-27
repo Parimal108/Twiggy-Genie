@@ -19,7 +19,11 @@ from backend.app.schemas.cart import CartItemOut
 from backend.app.schemas.order import DeliveryAddressSnapshot, PreviewOrderOut
 from backend.app.services.audit import record_audit
 from backend.app.services.cart import lock_or_create_cart
-from backend.app.services.guardrails import assert_dish_allowed, is_high_value
+from backend.app.services.guardrails import (
+    assert_dish_allowed,
+    build_city_warning,
+    is_high_value,
+)
 from backend.app.services.profile import get_profile_model
 
 
@@ -88,7 +92,12 @@ async def create_preview_confirmation(
 
     eta = calculate_eta_minutes(max_prep, restaurant.lat, restaurant.lng, profile.lat, profile.lng)
     requires_high_value = is_high_value(subtotal, settings.high_value_threshold_inr)
+    city_warning = build_city_warning(
+        restaurant.city, restaurant.name, restaurant.id, profile.city
+    )
     warnings: list[str] = []
+    if city_warning is not None:
+        warnings.append(city_warning)
     if subtotal > profile.default_budget_inr:
         warnings.append(
             f"Order total ₹{subtotal} exceeds your default budget of ₹{profile.default_budget_inr}."
@@ -165,6 +174,7 @@ async def create_preview_confirmation(
         expires_at=expires_at,
         restaurant_id=restaurant.id,
         restaurant_name=restaurant.name,
+        restaurant_city=restaurant.city,
         delivery_address=delivery_address,
         items=items,
         subtotal_inr=subtotal,
@@ -173,5 +183,6 @@ async def create_preview_confirmation(
         total_inr=subtotal,
         eta_minutes=eta,
         requires_high_value_ack=requires_high_value,
+        city_warning=city_warning,
         warnings=warnings,
     )

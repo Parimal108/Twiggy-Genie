@@ -42,6 +42,7 @@ class CartOut(BaseModel):
     currency: str = "INR"
     restaurant_id: str | None = None
     restaurant_name: str | None = None
+    restaurant_city: str | None = None
     restaurant_is_open: bool | None = None
     items: list[CartItemOut] = Field(default_factory=list)
     item_count: int = 0
@@ -53,4 +54,5 @@ class CartOut(BaseModel):
     version: int = 1
     high_value_order: bool = False
     budget_warning: str | None = None
+    city_warning: str | None = None
     untracked_allergens: list[str] = Field(default_factory=list)

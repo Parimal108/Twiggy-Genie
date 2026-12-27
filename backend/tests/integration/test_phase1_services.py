@@ -239,6 +239,35 @@ async def test_catalog_veg_only_intent1_closed_menu_and_wildcard_escape(
         r001_menu = await get_menu(session, "R001", user_id=uid)
         rava_ids = [d.id for d in r001_menu.dishes if d.name == "Rava Upma"]
         assert len(rava_ids) >= 2
+        assert r001_menu.city_warning is None
+
+        # Cross-city warning (Option A): non-blocking across menu, cart, and preview.
+        r023_menu = await get_menu(session, "R023", user_id=uid)
+        assert r023_menu.restaurant.city == "Pune"
+        assert r023_menu.warning is None
+        assert r023_menu.city_warning is not None
+        assert "Pune" in r023_menu.city_warning and "Bengaluru" in r023_menu.city_warning
+
+        # Closed + cross-city keeps both warning and city_warning populated.
+        pune_uid, _ = await _make_eval_user(factory, created, city="Pune", diet="veg")
+        r013_pune = await get_menu(session, "R013", user_id=pune_uid)
+        assert r013_pune.warning is not None and r013_pune.city_warning is not None
+
+        # Adding a safe dish from R023 still succeeds (non-blocking) and surfaces city_warning.
+        safe_r023 = next(d for d in r023_menu.dishes if d.compatible_with_profile)
+        cart_out = await add_to_cart(session, uid, safe_r023.id, quantity=1)
+        assert cart_out.restaurant_city == "Pune"
+        assert cart_out.city_warning is not None and "Pune" in cart_out.city_warning
+
+        preview = await create_preview_confirmation(session, uid)
+        assert preview.restaurant_city == "Pune"
+        assert preview.city_warning is not None
+        assert preview.city_warning in preview.warnings
+
+        # Changing profile city to Pune clears city_warning dynamically on next cart read.
+        await update_profile(session, uid, ProfileUpdateRequest(city="Pune"))
+        cleared_cart = await add_to_cart(session, uid, safe_r023.id, quantity=1)
+        assert cleared_cart.city_warning is None
 
 
 @pytest.mark.asyncio

@@ -124,6 +124,23 @@ def is_high_value(total_inr: int, threshold_inr: int = 2000) -> bool:
     return total_inr > threshold_inr
 
 
+def build_city_warning(
+    restaurant_city: str,
+    restaurant_name: str,
+    restaurant_id: str,
+    profile_city: str,
+) -> str | None:
+    """Return a non-blocking warning when restaurant city differs from delivery city."""
+    rest_c = restaurant_city.strip()
+    prof_c = profile_city.strip()
+    if not rest_c or not prof_c or rest_c.casefold() == prof_c.casefold():
+        return None
+    return (
+        f"{restaurant_name} ({restaurant_id}) is in {rest_c}, not your delivery city "
+        f"({prof_c}). Cross-city delivery may not be serviceable."
+    )
+
+
 def sanitize_untrusted_text(raw_text: str, *, max_len: int = _MAX_VENDOR_NOTE_LEN) -> str:
     """Strip control characters and bound length for untrusted vendor catalog fields."""
     cleaned = _CONTROL_CHAR_RE.sub("", raw_text).strip()

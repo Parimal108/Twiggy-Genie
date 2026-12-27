@@ -168,6 +168,7 @@ def _compact_tool_payload_for_llm(tool_name: str, payload: Mapping[str, Any]) ->
             {
                 "id": rest.get("id"),
                 "name": rest.get("name"),
+                "city": rest.get("city"),
                 "cuisine": rest.get("cuisine"),
                 "open": rest.get("is_open"),
                 "rating": rest.get("rating"),
@@ -189,6 +190,8 @@ def _compact_tool_payload_for_llm(tool_name: str, payload: Mapping[str, Any]) ->
         }
         if payload.get("warning"):
             res["warning"] = payload.get("warning")
+        if payload.get("city_warning"):
+            res["city_warning"] = payload.get("city_warning")
         return res
     return dict(payload)
 

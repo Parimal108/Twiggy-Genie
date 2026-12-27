@@ -21,6 +21,7 @@ class PreviewOrderOut(BaseModel):
     expires_at: datetime
     restaurant_id: str
     restaurant_name: str
+    restaurant_city: str = ""
     delivery_address: DeliveryAddressSnapshot
     items: list[CartItemOut]
     subtotal_inr: int
@@ -29,6 +30,7 @@ class PreviewOrderOut(BaseModel):
     total_inr: int
     eta_minutes: int
     requires_high_value_ack: bool
+    city_warning: str | None = None
     warnings: list[str] = Field(default_factory=list)
 
 

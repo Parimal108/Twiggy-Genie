@@ -13,7 +13,11 @@ from backend.app.db.models import Cart, CartItem, Dish, Restaurant, UserProfile
 from backend.app.schemas.cart import CartItemOut, CartOut
 from backend.app.schemas.common import find_untracked_allergens, normalize_entity_id
 from backend.app.services.audit import record_audit
-from backend.app.services.guardrails import assert_dish_allowed, is_high_value
+from backend.app.services.guardrails import (
+    assert_dish_allowed,
+    build_city_warning,
+    is_high_value,
+)
 from backend.app.services.profile import get_profile_model
 
 MAX_ITEM_QUANTITY = 50
@@ -94,10 +98,12 @@ async def build_cart_out(
             f"Cart total ₹{subtotal} exceeds your default profile budget of "
             f"₹{profile.default_budget_inr}."
         )
+    city_warning = build_city_warning(rest.city, rest.name, rest.id, profile.city)
 
     return CartOut(
         restaurant_id=rest.id,
         restaurant_name=rest.name,
+        restaurant_city=rest.city,
         restaurant_is_open=rest.is_open,
         items=items,
         item_count=total_qty,
@@ -109,6 +115,7 @@ async def build_cart_out(
         version=cart.version,
         high_value_order=high_value,
         budget_warning=budget_warning,
+        city_warning=city_warning,
         untracked_allergens=untracked,
     )
 

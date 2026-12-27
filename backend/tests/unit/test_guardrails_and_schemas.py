@@ -17,6 +17,7 @@ from backend.app.schemas.eval import EvalTokenRequest
 from backend.app.schemas.profile import ProfileUpdateRequest
 from backend.app.services.guardrails import (
     assert_dish_allowed,
+    build_city_warning,
     check_dish_compatibility,
     is_diet_compatible,
     is_high_value,
@@ -142,6 +143,17 @@ def test_sanitize_untrusted_text_strips_control_chars_and_bounds() -> None:
     cleaned = sanitize_untrusted_text(raw, max_len=100)
     assert "\x00" not in cleaned and "\x07" not in cleaned
     assert len(cleaned) == 100 and cleaned.endswith("...")
+
+
+def test_build_city_warning_matrix() -> None:
+    assert build_city_warning("Bengaluru", "R", "R007", "Bengaluru") is None
+    assert build_city_warning(" bengaluru ", "R", "R007", "Bengaluru") is None
+    assert build_city_warning("", "R", "R007", "Bengaluru") is None
+    assert build_city_warning("Pune", "Chaat Point 23", "R023", "") is None
+    msg = build_city_warning("Pune", "Chaat Point 23", "R023", "Bengaluru")
+    assert msg is not None
+    assert "Chaat Point 23 (R023)" in msg
+    assert "Pune" in msg and "Bengaluru" in msg
 
 
 def test_simulator_status_boundaries() -> None:

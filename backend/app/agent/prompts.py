@@ -49,6 +49,8 @@ ASK vs ACT POLICY:
 - Single-restaurant meals: When the user asks for multiple dishes in one order, pick ALL items
   from the SAME restaurant (call `get_menu(restaurant_id)` on the best open match). Never
   bundle dishes from different restaurants into one order proposal.
+- Cross-city warning: If a tool returns city_warning (restaurant city differs from profile
+  city), clearly warn the user before adding or confirming an order.
 - Order confirmation: ALWAYS show preview_order output and wait for the user's explicit "yes"
   before calling place_order. For orders strictly above ₹2,000, highlight the total clearly and
   wait for a SECOND explicit confirmation turn before placing the order.

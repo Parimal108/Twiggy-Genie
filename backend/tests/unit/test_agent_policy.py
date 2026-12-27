@@ -205,6 +205,36 @@ def test_compact_tool_payload_for_llm_shrinks_catalog_and_masks_cfm() -> None:
     assert len(compact["restaurants"][0]["dishes"]) == 3
     assert len(compact["restaurants"][0]["untrusted_vendor_note"]) == 180
 
+    menu_with_city = _compact_tool_payload_for_llm(
+        "get_menu",
+        {
+            "restaurant": {
+                "id": "R023",
+                "name": "Chaat Point 23",
+                "city": "Pune",
+                "cuisine": "Desserts",
+                "is_open": True,
+                "rating": 4.6,
+                "untrusted_vendor_note": "note",
+            },
+            "dishes": [],
+            "city_warning": "Chaat Point 23 (R023) is in Pune, not Bengaluru.",
+        },
+    )
+    assert menu_with_city["restaurant"]["city"] == "Pune"
+    assert "Pune" in menu_with_city["city_warning"]
+
+    menu_same_city = _compact_tool_payload_for_llm(
+        "get_menu",
+        {
+            "restaurant": {"id": "R007", "name": "Dosa Junction 7", "city": "Bengaluru"},
+            "dishes": [],
+            "city_warning": None,
+        },
+    )
+    assert menu_same_city["restaurant"]["city"] == "Bengaluru"
+    assert "city_warning" not in menu_same_city
+
 
 @pytest.mark.parametrize(
     ("text", "expected"),

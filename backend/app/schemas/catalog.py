@@ -55,4 +55,5 @@ class MenuOut(BaseModel):
     restaurant: RestaurantSummaryOut
     dishes: list[DishOut]
     warning: str | None = None
+    city_warning: str | None = None
     untracked_allergens: list[str] = Field(default_factory=list)
