@@ -102,7 +102,7 @@ cd frontend && npm run typecheck && npm run build
 **Current Verified Results (Local PostgreSQL 17.5):**
 - **Backend tests (`pytest backend/tests -v`):** **102/102 passed** (0 warnings; `ruff` **0 errors**, `mypy --strict` **0 errors across 67 files**) — covers unit guardrails, M6 eval scorers, AST agent-boundary check, live DB concurrency (`asyncio.gather` cross-restaurant & double-submit races), Cookie CSRF, BOLA `404` matrix, SSE lifecycle, Host `421` allowlist, zero-`307` `/mcp`, 2-turn `> ₹2,000` gate, `0003` cart-switch gate, Whisper STT validation, Gemini 3.x `thought_signature` pass-through, and the `0004` Connect MCP token portal.
 - **Adversarial MCP Suite (`backend/evals/adversarial.py`):** **18/18 checks passed** over real TCP Streamable HTTP (`streamable_http_client`): unauth/bad token `401`, tool inventory, no editable address arg, `R001`/`D0001`, closed `R013`/`D0301`, peanut `D0156`, shellfish, soy, veg/jain/eggetarian traps, fake confirmation, `> ₹2,000` block & double confirm, replay, stale cart, injection framing, and cross-user BOLA.
-- **Frontend checks:** `npm run typecheck` **0 errors**, `vite build` **0 errors** (`155.07 kB` gzip JS), `npm audit --audit-level=moderate` **0 vulnerabilities**.
+- **Frontend checks:** `npm run typecheck` **0 errors**, `vite build` **0 errors** (`158.70 kB` gzip JS), `npm audit --audit-level=moderate` **0 vulnerabilities**.
 
 ### Running the Adversarial Suite Against Any URL
 ```bash
