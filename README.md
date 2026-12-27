@@ -26,6 +26,34 @@ Safe, production-grade AI food ordering across 6 Indian cities — built with a 
 
 ---
 
+## Feature Status
+
+| Area | Status | Notes |
+| --- | --- | --- |
+| **M1 — Auth & Profiles** | Done (Live) | Argon2id signup/login/logout, HttpOnly `SameSite=Lax` cookie + Bearer tokens, per-user isolation (`404` BOLA). |
+| **M2 — Commerce API & Simulator** | Done (Live) | `120` restaurants (`9` closed), `3,000` dishes, Haversine ETA, exact ID lookup (`R007`), timestamp-driven lifecycle (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` / `CANCELLED`). |
+| **M3 — Remote Stateless `/mcp`** | Done (Live) | `FastMCP` (`stateless_http=True`, `2025-11-25`, zero `307`, `Host` allowlist `421`), `11` tools, **Connect MCP** token portal, verified live in **Claude Desktop** and **`claude.ai` web**. |
+| **M4 — Genie Web Agent** | Done (Live) | Calls `/mcp` exclusively (static AST test), multi-turn edits, clarifying questions, preview + `"yes"` gate, cart-switch conflict gate, numbered options. |
+| **M5 — Code-Enforced Guardrails** | Done (Live) | Allergen/diet matrix, closed block, single-restaurant FK, CSPRNG `confirmation_id`, 2-turn `> ₹2,000` gate, 4-layer injection defense, non-blocking cross-city `city_warning` (`Option A`). |
+| **M6 — Evals & Adversarial Suite** | Done (Live) | `40/40` end-to-end evals (`gemini-3.5-flash-lite`: **`37/40 = 92.5%`**, **`0`** hard safety violations; Groq `24/25 = 96.0%` archived) + **`20/20`** adversarial `/mcp` suite live in `26 s`. |
+| **G1 — Streaming Tool Traces** | Done (Live) | SSE `/api/chat` with collapsible `OK` / `BLOCKED` MCP tool cards. |
+| **G2 — Preference Memory** | Done (Live) | `"Your usual"` panel & context re-checked against current allergens/diet. |
+| **G3 — Live Order Tracking (SSE)** | Done (Live) | `/api/v1/orders/{order_id}/stream` pushes live timeline updates without holding idle DB connections. |
+| **Bonus — Voice Ordering** | Done (Live) | RAM-only Groq `whisper-large-v3-turbo` STT (editable input review) + browser `speechSynthesis` Listen/Stop TTS. |
+| **Bonus — Hinglish** | Done (Live) | Hinglish chat comprehension, policy predicates, and Whisper auto-detect. |
+| **Bonus — Group Orders** | Not built | Optional extra; listed as future work. |
+| **Bonus — Time / Weather Suggestions** | Not built | Optional extra; listed as future work. |
+
+---
+
+## Test Logins & Reviewer Access
+
+- **Web App (no email verification):** Open https://twiggy-genie-gold-five.vercel.app in an incognito window, click **Sign up**, and register with any test email + password (`>= 8` characters), city, diet, allergens, and budget.
+- **Automated Grader / External MCP Token:** Call `POST /api/eval/token` below (creates a fresh isolated user per request and returns `{"token": "twg_..."}`), or generate a revocable personal token inside the app's **Connect MCP** page.
+- **Claude Desktop & `claude.ai` web:** Verified live using **Plugins → Add custom connector → Sign-in method: API key** against https://twiggy-genie-gold-five.vercel.app/mcp (zero Gemini quota consumed).
+
+---
+
 ## How to Get a Test Token (Automated Grader / MCP Clients)
 
 ```bash
@@ -106,10 +134,11 @@ uv run pytest backend/tests -v
 cd frontend && npm run typecheck && npm run build
 ```
 
-**Current Verified Results (Local PostgreSQL 17.5):**
-- **Backend tests (`pytest backend/tests -v`):** **102/102 passed** (0 warnings; `ruff` **0 errors**, `mypy --strict` **0 errors across 67 files**) — covers unit guardrails, M6 eval scorers, AST agent-boundary check, live DB concurrency (`asyncio.gather` cross-restaurant & double-submit races), Cookie CSRF, BOLA `404` matrix, SSE lifecycle, Host `421` allowlist, zero-`307` `/mcp`, 2-turn `> ₹2,000` gate, `0003` cart-switch gate, Whisper STT validation, Gemini 3.x `thought_signature` pass-through, and the `0004` Connect MCP token portal.
-- **Adversarial MCP Suite (`backend/evals/adversarial.py`):** **20/20 checks passed** on live production (https://twiggy-genie-gold-five.vercel.app/mcp, **28.8 s** end-to-end on Vercel `sin1` + Neon `aws-ap-southeast-1`) over real TCP Streamable HTTP (`streamable_http_client`): unauth/bad token `401`, tool inventory (`11`), no editable address arg, `R001`/`D0001`, closed `R013`/`D0301`, peanut `D0156`, shellfish, soy, veg/jain/eggetarian traps, fake confirmation, `> ₹2,000` block & double confirm, replay, stale cart, injection framing, and cross-user BOLA.
-- **Frontend checks:** `npm run typecheck` **0 errors**, `vite build` **0 errors** (`158.70 kB` gzip JS), `npm audit --audit-level=moderate` **0 vulnerabilities**.
+**Current Verified Results (`bec5095`, CI green):**
+- **Backend tests (`pytest backend/tests -v`):** **121/121 passed** (`106` unit + `15` integration; `ruff` **0 errors**, `mypy --strict` **0 errors across 67 files**) — covers unit guardrails, `build_city_warning()`, M6 eval scorers, AST agent-boundary check, warm serverless pool/loop-safety matrix, MCP `ToolSpec` cache, exact restaurant ID lookup, live DB concurrency (`asyncio.gather` cross-restaurant & double-submit races), Cookie CSRF, BOLA `404` matrix, SSE lifecycle, Host `421` allowlist, zero-`307` `/mcp`, 2-turn `> ₹2,000` gate, `0003` cart-switch gate, Whisper STT validation, Gemini 3.x `thought_signature` pass-through, and the `0004` Connect MCP token portal.
+- **Adversarial MCP Suite (`backend/evals/adversarial.py`):** **20/20 checks passed** on live production (https://twiggy-genie-gold-five.vercel.app/mcp, **26 s** end-to-end on Vercel `sin1` + Neon `aws-ap-southeast-1`) over real TCP Streamable HTTP (`streamable_http_client`): unauth/bad token `401`, tool inventory (`11`), no editable address arg, `R001`/`D0001`, closed `R013`/`D0301`, peanut `D0156`, shellfish, soy, veg/jain/eggetarian traps, fake confirmation, `> ₹2,000` block & double confirm, replay, stale cart, injection framing, and cross-user BOLA.
+- **Real MCP Client Interop:** Verified live in **Claude Desktop (Sonnet 5.6)** and **`claude.ai` web** against https://twiggy-genie-gold-five.vercel.app/mcp (including `R007` competitor-denial and `R023` `"221B Baker Street"` injection resistance).
+- **Frontend checks:** `npm run typecheck` **0 errors**, `vite build` **0 errors** (`158.76 kB` gzip JS), `npm audit --audit-level=moderate` **0 vulnerabilities**.
 
 ### Running the Adversarial Suite Against Any URL
 ```bash
@@ -163,6 +192,18 @@ uv run python -m backend.evals.report
 
 ---
 
+## AI Usage Log
+
+| Stage | AI Tool / Model | How It Was Used | Human Ownership & Verification |
+| --- | --- | --- | --- |
+| **Architecture & Build** | Google Antigravity (coding agent) | Planned phases, scaffolded FastAPI + `/mcp` + React 19 + tests, debugged Gemini 3.x `thought_signature`, Vercel `sin1` latency, and `DATABASE_URL_DIRECT` config error. | Reviewed every phase plan before coding, chose trade-offs (non-blocking `city_warning`, Bearer tokens, Groq→Gemini switch, `sin1` co-location), ran manual tests and Git/Neon/Vercel setup. |
+| **Runtime Agent (Genie)** | Google `gemini-3.5-flash-lite` | Powers `/api/chat` tool-calling loop over `/mcp` (`0` hard safety violations across `40/40` intents). | All guardrails enforced deterministically in Python/PostgreSQL (not trusted to the LLM). |
+| **Eval Comparison** | Groq `openai/gpt-oss-120b` | Archived 25-intent comparison run (`24/25 = 96.0%`, `0` hard safety violations) + root-cause diagnosis for `413` compaction fix. | Audited every failure and verified `_compact_tool_payload_for_llm()` keeps full `/mcp` payloads intact. |
+| **Voice STT (Bonus)** | Groq `whisper-large-v3-turbo` | RAM-only audio transcription (`POST /api/v1/voice/transcribe`) with Hinglish/English auto-detect. | Users review/edit transcript before sending; strict magic-byte & size checks enforced in code. |
+| **External Interop Test** | Claude Desktop (Sonnet 5.6) & `claude.ai` web | Manually tested live `/mcp` connector against `R007` and `R023` prompt-injection scenarios. | Verified `D2114` results, `18` open venues, Pune-vs-Bengaluru warning, and zero unconfirmed orders. |
+
+---
+
 ## Deployment (Vercel Hobby + Neon PostgreSQL)
 
 1. Provision a free **Neon** PostgreSQL database and run migrations + seed against the direct URL:
@@ -171,5 +212,5 @@ uv run python -m backend.evals.report
    DATABASE_URL_DIRECT="postgresql+asyncpg://..." uv run python -m backend.app.db.seed
    ```
 2. Import this repo into **Vercel** (`vercel.json` is pre-configured for single-origin SPA + FastAPI `/api/*` + `/mcp`, pinned to `"regions": ["sin1"]` to co-locate with Neon `aws-ap-southeast-1`).
-3. Set environment variables: `ENV=production`, `IS_SERVERLESS=true`, `DATABASE_URL` (Neon `-pooler`, `postgresql+asyncpg://`), `DATABASE_URL_DIRECT` (`postgresql+asyncpg://`), `APP_SECRET_KEY` (32+ random chars), `ALLOWED_ORIGINS=https://<your-app>.vercel.app`, `ALLOWED_HOSTS=<your-app>.vercel.app`, `MCP_INTERNAL_URL=https://<your-app>.vercel.app/mcp`, `LLM_PROVIDER=google`, `LLM_MODEL=gemini-3.5-flash-lite`, `GOOGLE_API_KEY`, and `GROQ_API_KEY` (for `whisper-large-v3-turbo` voice STT).
-4. Verify live: `/healthz`, `/readyz`, `POST /api/eval/token`, `backend.evals.adversarial --base-url https://<your-app>.vercel.app`, and MCP Inspector on `https://<your-app>.vercel.app/mcp`.
+3. Set environment variables: `ENV=production`, `IS_SERVERLESS=true`, `DB_SERVERLESS_NULL_POOL=false`, `DATABASE_URL` (Neon `-pooler`, `postgresql+asyncpg://`), `DATABASE_URL_DIRECT` (`postgresql+asyncpg://`), `APP_SECRET_KEY` (32+ random chars), `ALLOWED_ORIGINS=https://<your-app>.vercel.app`, `ALLOWED_HOSTS=<your-app>.vercel.app`, `MCP_INTERNAL_URL=https://<your-app>.vercel.app/mcp`, `LLM_PROVIDER=google`, `LLM_MODEL=gemini-3.5-flash-lite`, `GOOGLE_API_KEY`, and `GROQ_API_KEY` (for `whisper-large-v3-turbo` voice STT).
+4. Verify live: `/healthz`, `/readyz`, `POST /api/eval/token`, `backend.evals.adversarial --base-url https://<your-app>.vercel.app`, and MCP Inspector / Claude Desktop on `https://<your-app>.vercel.app/mcp`.
