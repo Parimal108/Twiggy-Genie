@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -37,6 +37,18 @@ def _extract_payload(result: Any) -> dict[str, Any]:
     return {}
 
 
+def build_tool_specs(tools: Sequence[Any]) -> list[ToolSpec]:
+    """Convert MCP Tool objects into provider-agnostic ToolSpec schemas."""
+    return [
+        ToolSpec(
+            name=tool.name,
+            description=tool.description or "",
+            input_schema=dict(tool.inputSchema or {"type": "object", "properties": {}}),
+        )
+        for tool in tools
+    ]
+
+
 class McpToolClient:
     """Thin client calling the remote /mcp endpoint strictly over Streamable HTTP."""
 
@@ -45,14 +57,7 @@ class McpToolClient:
 
     async def list_tool_specs(self) -> list[ToolSpec]:
         listed = await self._session.list_tools()
-        return [
-            ToolSpec(
-                name=tool.name,
-                description=tool.description or "",
-                input_schema=dict(tool.inputSchema or {"type": "object", "properties": {}}),
-            )
-            for tool in listed.tools
-        ]
+        return build_tool_specs(listed.tools)
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> McpCallOutcome:
         result = await self._session.call_tool(name, arguments)

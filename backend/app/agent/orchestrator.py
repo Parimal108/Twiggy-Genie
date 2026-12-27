@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
-from backend.app.agent.llm import AgentMessage, LLMClient
+from backend.app.agent.llm import AgentMessage, LLMClient, ToolSpec
 from backend.app.agent.mcp_client import McpToolClient
 from backend.app.agent.policy import (
     ConfirmationGateState,
@@ -246,11 +246,14 @@ async def run_agent_turn(
     current_turn: int,
     gate_state: ConfirmationGateState,
     switch_state: SwitchGateState | None = None,
+    tool_specs: list[ToolSpec] | None = None,
     result_out: AgentTurnResult,
 ) -> AsyncGenerator[tuple[str, dict[str, Any]], None]:
     """Execute one capped Genie agent turn strictly via /mcp with deterministic safety gates."""
     active_switch = switch_state if switch_state is not None else SwitchGateState()
-    tool_specs = await mcp_client.list_tool_specs()
+    resolved_tool_specs = (
+        tool_specs if tool_specs is not None else await mcp_client.list_tool_specs()
+    )
     context_msg = AgentMessage(
         role="user",
         content=build_user_context_message(profile_data=profile_data, usuals_data=usuals_data),
@@ -270,7 +273,7 @@ async def run_agent_turn(
         response = await llm.generate(
             system_prompt=SYSTEM_PROMPT,
             messages=convo,
-            tools=tool_specs,
+            tools=resolved_tool_specs,
         )
         result_out.prompt_tokens += response.prompt_tokens
         result_out.completion_tokens += response.completion_tokens

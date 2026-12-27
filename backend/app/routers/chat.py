@@ -5,6 +5,7 @@ import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from typing import Annotated, Any
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, Request
@@ -12,8 +13,8 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.app.agent.llm import AgentMessage, LLMClient, create_llm_client
-from backend.app.agent.mcp_client import open_mcp_client
+from backend.app.agent.llm import AgentMessage, LLMClient, ToolSpec, create_llm_client
+from backend.app.agent.mcp_client import build_tool_specs, open_mcp_client
 from backend.app.agent.orchestrator import AgentTurnResult, run_agent_turn
 from backend.app.agent.policy import ConfirmationGateState, SwitchGateState
 from backend.app.agent.pricing import estimate_cost_usd
@@ -44,6 +45,31 @@ _MAX_HISTORY_MESSAGES = 20
 
 def _sse_event(event_name: str, data: dict[str, Any]) -> str:
     return f"event: {event_name}\ndata: {json.dumps(data, default=str)}\n\n"
+
+
+def _is_local_mcp_url(mcp_url: str, allowed_hosts: list[str]) -> bool:
+    """Return True only when mcp_url targets this app's '/mcp' route on an allowed host."""
+    parts = urlsplit(mcp_url)
+    if parts.scheme not in {"http", "https"} or parts.path.rstrip("/") != "/mcp":
+        return False
+    hostname = (parts.hostname or "").lower()
+    if not hostname:
+        return False
+    netloc = (parts.netloc or "").lower()
+    default_port = 443 if parts.scheme == "https" else 80
+    for raw_pattern in allowed_hosts:
+        pat = raw_pattern.strip().lower()
+        if not pat or pat == "*":
+            continue
+        if pat.endswith(":*"):
+            if hostname == pat[:-2]:
+                return True
+        elif ":" in pat:
+            if netloc == pat or (parts.port is None and pat == f"{hostname}:{default_port}"):
+                return True
+        elif hostname == pat:
+            return True
+    return False
 
 
 def _unwrap_stream_error(exc: BaseException) -> BaseException:
@@ -426,6 +452,8 @@ async def chat_stream(
     profile_data = profile.model_dump(mode="json")
     usuals_data = [u.model_dump(mode="json") for u in prefs.usuals]
     mcp_url = settings.mcp_internal_url
+    use_local_tool_cache = _is_local_mcp_url(mcp_url, settings.allowed_hosts_list)
+    app_state = request.app.state
     user_id = auth_user.user_id
     user_message = payload.message.strip()
 
@@ -436,6 +464,17 @@ async def chat_stream(
         )
         result_out = AgentTurnResult()
         try:
+            cached_specs: list[ToolSpec] | None = None
+            if use_local_tool_cache:
+                existing: list[ToolSpec] | None = getattr(app_state, "mcp_tool_specs", None)
+                if existing:
+                    cached_specs = existing
+                else:
+                    mcp_server = getattr(app_state, "mcp", None)
+                    if mcp_server is not None:
+                        live_tools = await mcp_server.list_tools()
+                        cached_specs = build_tool_specs(live_tools)
+                        app_state.mcp_tool_specs = cached_specs
             async with open_mcp_client(mcp_url, raw_token) as mcp_client:
                 async for event_name, data in run_agent_turn(
                     llm=llm,
@@ -447,6 +486,7 @@ async def chat_stream(
                     current_turn=current_turn,
                     gate_state=gate_state,
                     switch_state=switch_state,
+                    tool_specs=cached_specs,
                     result_out=result_out,
                 ):
                     yield _sse_event(event_name, data)

@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from backend.app.agent.mcp_client import build_tool_specs
 from backend.app.core.config import Settings, get_settings
 from backend.app.core.logging import configure_logging
 from backend.app.core.middleware import (
@@ -76,6 +77,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             for t in live_tools
         ]
+        _app.state.mcp_tool_specs = build_tool_specs(live_tools)
         async with mcp.session_manager.run():
             yield
         await dispose_engine()

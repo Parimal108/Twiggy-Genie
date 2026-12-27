@@ -21,6 +21,7 @@ class Settings(BaseSettings):
 
     env: Literal["development", "test", "production"] = "development"
     is_serverless: bool = False
+    db_serverless_null_pool: bool = False
     log_level: str = "INFO"
 
     database_url: str = Field(
