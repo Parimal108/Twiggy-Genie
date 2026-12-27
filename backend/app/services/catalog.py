@@ -166,6 +166,7 @@ async def search_restaurants(
     for rest in restaurants:
         rest_matches_query = (
             query_norm is None
+            or query_norm == rest.id.lower()
             or query_norm in rest.name.lower()
             or query_norm in rest.cuisine.lower()
         )

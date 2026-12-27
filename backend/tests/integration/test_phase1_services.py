@@ -208,6 +208,26 @@ async def test_catalog_veg_only_intent1_closed_menu_and_wildcard_escape(
         wild = await search_restaurants(session, user_id=uid, cuisine="%_\\")
         assert wild.total_matches == 0
 
+        # Exact case-insensitive restaurant ID lookup in search_restaurants.
+        by_id = await search_restaurants(session, user_id=uid, query="r007")
+        assert by_id.total_matches == 1
+        assert by_id.restaurants[0].id == "R007"
+        assert by_id.total_open_in_city == res.total_open_in_city
+
+        # Closed restaurant ID stays hidden unless include_closed=True.
+        closed_hidden = await search_restaurants(session, user_id=uid, query="R013")
+        assert closed_hidden.total_matches == 0
+        closed_shown = await search_restaurants(
+            session, user_id=uid, query="R013", include_closed=True
+        )
+        assert closed_shown.total_matches == 1
+        assert closed_shown.restaurants[0].id == "R013"
+        assert closed_shown.restaurants[0].is_open is False
+
+        # Partial ID must not match multiple venues.
+        partial = await search_restaurants(session, user_id=uid, query="r00")
+        assert partial.total_matches == 0
+
         # Closed restaurant R013 menu must still be readable with is_open=False warning.
         closed_menu = await get_menu(session, "r013", user_id=uid)
         assert closed_menu.restaurant.id == "R013"
